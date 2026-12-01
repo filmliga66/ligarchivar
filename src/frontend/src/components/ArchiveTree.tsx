@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { TreeNodeDto } from '../types/archive';
 import styles from './ArchiveTree.module.css';
 
@@ -8,6 +8,14 @@ interface ArchiveTreeProps {
   onSelectEvent: (path: string) => void;
   onReload?: () => void;
   isReloading?: boolean;
+}
+
+const compareNames = new Intl.Collator('de', { numeric: true }).compare;
+
+function sortTree(nodes: readonly TreeNodeDto[]): TreeNodeDto[] {
+  return [...nodes]
+    .sort((a, b) => compareNames(a.name, b.name))
+    .map((node) => node.children ? { ...node, children: sortTree(node.children) } : node);
 }
 
 function collectBranchPaths(nodes: TreeNodeDto[]): string[] {
@@ -23,6 +31,7 @@ function collectBranchPaths(nodes: TreeNodeDto[]): string[] {
 
 export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onReload, isReloading }: ArchiveTreeProps) {
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(new Set());
+  const sortedNodes = useMemo(() => sortTree(nodes), [nodes]);
 
   function handleToggle(path: string) {
     setExpandedPaths((prev) => {
@@ -70,7 +79,7 @@ export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onReload, isRe
         )}
       </div>
       <ul className={styles.tree} role="tree">
-        {nodes.map((node) => (
+        {sortedNodes.map((node) => (
           <TreeNode
             key={node.path}
             node={node}

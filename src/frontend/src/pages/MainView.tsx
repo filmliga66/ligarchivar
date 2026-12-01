@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getTree, getEvent, logout, UnauthorizedError } from '../api/archiveApi';
 import type { EventDetailDto } from '../types/archive';
+import { ArchiveSplitView } from '../components/ArchiveSplitView';
 import { ArchiveTree } from '../components/ArchiveTree';
 import { FileList, type SortMode } from '../components/FileList';
 import { RenameControls } from '../components/RenameControls';
@@ -98,9 +99,8 @@ export function MainView({ onLoggedOut }: MainViewProps) {
       </header>
 
       {/* ── Body ───────────────────────────────────────────────────────────── */}
-      <div className={styles.body}>
-        {/* Sidebar: tree */}
-        <aside className={styles.sidebar}>
+      <ArchiveSplitView sidebar={(
+        <>
           {treeQuery.isLoading && (
             <p className={styles.loading}>Archiv wird geladen…</p>
           )}
@@ -116,46 +116,44 @@ export function MainView({ onLoggedOut }: MainViewProps) {
               isReloading={treeQuery.isFetching || eventQuery.isFetching}
             />
           )}
-        </aside>
+        </>
+      )}>
 
-        {/* Main panel: event details */}
-        <main className={styles.main}>
-          {!selectedPath && (
-            <p className={styles.hint}>
-              Veranstaltung im Baum auswählen.
-            </p>
-          )}
+        {!selectedPath && (
+          <p className={styles.hint}>
+            Veranstaltung im Baum auswählen.
+          </p>
+        )}
 
-          {selectedPath && eventQuery.isLoading && !eventDetail && (
-            <p className={styles.loading}>Veranstaltung wird geladen…</p>
-          )}
+        {selectedPath && eventQuery.isLoading && !eventDetail && (
+          <p className={styles.loading}>Veranstaltung wird geladen…</p>
+        )}
 
-          {eventErrorMsg && (
-            <p className={styles.errorText}>{eventErrorMsg}</p>
-          )}
+        {eventErrorMsg && (
+          <p className={styles.errorText}>{eventErrorMsg}</p>
+        )}
 
-          {eventDetail && (
-            <div className={styles.eventPanel}>
-              <div className={styles.renameSection}>
-                <RenameControls
-                  key={eventDetail.path}
-                  eventPath={eventDetail.path}
-                  fileOrder={fileOrder}
-                  onRenamed={handleRenamed}
-                />
-              </div>
-              <div className={styles.fileSection}>
-                <FileList
-                  event={eventDetail}
-                  sortMode={sortMode}
-                  onSortChange={setSortMode}
-                  onOrderChange={handleOrderChange}
-                />
-              </div>
+        {eventDetail && (
+          <div className={styles.eventPanel}>
+            <div className={styles.renameSection}>
+              <RenameControls
+                key={eventDetail.path}
+                eventPath={eventDetail.path}
+                fileOrder={fileOrder}
+                onRenamed={handleRenamed}
+              />
             </div>
-          )}
-        </main>
-      </div>
+            <div className={styles.fileSection}>
+              <FileList
+                event={eventDetail}
+                sortMode={sortMode}
+                onSortChange={setSortMode}
+                onOrderChange={handleOrderChange}
+              />
+            </div>
+          </div>
+        )}
+      </ArchiveSplitView>
     </div>
   );
 }
