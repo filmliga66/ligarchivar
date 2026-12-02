@@ -106,11 +106,13 @@ and unchanged files are not recorded.
 The database, `rename-audit.sqlite`, is separate from application logs and is
 never pruned automatically. Give only the service user write access to its
 directory; SQLite needs to create journal files there as well as write the
-database. The image prepares `/audit` for its default user (root). If using
-`PUID`/`PGID`, provision a private host directory owned by those IDs (for example
-with `sudo install -d -m 0700 -o 1000 -g 1000 /path/to/audit`) and mount it with
-`/path/to/audit:/audit:rw` in place of the named volume, or set equivalent
-ownership on the named volume and any existing database before starting.
+database. With `PUID`/`PGID`, the entrypoint assigns an empty, root-owned
+`/audit` directory with mode `0700` to those IDs. If you change IDs after
+the database has been created, update the directory and database ownership
+before restarting. For a bind mount, you can provision the host directory
+explicitly (for example with
+`sudo install -d -m 0700 -o 1000 -g 1000 /path/to/audit`) and use
+`/path/to/audit:/audit:rw` in place of the named volume.
 Keep the audit directory on a local disk. For backups, use SQLite's `.backup`
 command with the appropriate filesystem access, or stop LigArchivar and copy
 the audit volume. Retain the volume through container replacements and do not

@@ -98,8 +98,11 @@ public class RenameAuditTests
         }
     }
 
-    [Fact]
-    public async Task AuditWriteFailureContinuesAndLogsTheSuccessfulFileChange()
+    [Theory]
+    [InlineData(false, "020", "021")]
+    [InlineData(true, "021", "020")]
+    public async Task AuditWriteFailureContinuesAndLogsTheSuccessfulFileChange(
+        bool failFirstEntry, string firstSavedNumber, string missingNumber)
     {
         var directory = Directory.CreateTempSubdirectory("ligarchivar-audit-");
         try
@@ -132,7 +135,9 @@ public class RenameAuditTests
             }
 
             using var response = await Rename(client, startNumber: 20,
-                fileOrder: ["A_2018-05-01_010", "A_2018-05-01_011", "A_2018-05-01_012"]);
+                fileOrder: failFirstEntry
+                    ? ["A_2018-05-01_011", "A_2018-05-01_010", "A_2018-05-01_012"]
+                    : ["A_2018-05-01_010", "A_2018-05-01_011", "A_2018-05-01_012"]);
             response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
             var error = (await response.Content.ReadFromJsonAsync<RenameError>())!;
             var operationId = error.Rename!.OperationId!.Value;
@@ -147,7 +152,11 @@ public class RenameAuditTests
             });
             var entries = (await client.GetFromJsonAsync<AuditEntryDto[]>($"/api/audit/{operationId}"))!;
             entries.Select(entry => entry.DestinationPath).Should().Equal(
-                $"{EventPath}/A_2018-05-01_020.jpg", $"{EventPath}/A_2018-05-01_022.jpg");
+                $"{EventPath}/A_2018-05-01_{firstSavedNumber}.jpg", $"{EventPath}/A_2018-05-01_022.jpg");
+            var page = (await client.GetFromJsonAsync<AuditPageDto>("/api/audit?limit=1"))!;
+            var listed = page.Operations.Should().ContainSingle().Which;
+            listed.OperationId.Should().Be(operationId);
+            listed.EntryCount.Should().Be(2);
             var fallback = log.Errors.Should().ContainSingle().Subject;
             fallback["OperationId"].Should().Be(operationId);
             fallback["TimestampUtc"].Should().BeOfType<DateTimeOffset>().Which.Offset.Should().Be(TimeSpan.Zero);
@@ -155,7 +164,7 @@ public class RenameAuditTests
             fallback["RenameMode"].Should().Be("sequential");
             fallback["Action"].Should().Be("rename");
             fallback["SourcePath"].Should().Be($"{EventPath}/A_2018-05-01_011.jpg");
-            fallback["DestinationPath"].Should().Be($"{EventPath}/A_2018-05-01_021.jpg");
+            fallback["DestinationPath"].Should().Be($"{EventPath}/A_2018-05-01_{missingNumber}.jpg");
             fallback["{OriginalFormat}"].Should().BeOfType<string>().Which.Should().Contain("successful");
         }
         finally

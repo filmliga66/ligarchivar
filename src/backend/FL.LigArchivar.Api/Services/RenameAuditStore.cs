@@ -23,9 +23,11 @@ public sealed class RenameAuditStore(IConfiguration configuration)
                 rename_mode TEXT NOT NULL,
                 action TEXT NOT NULL,
                 source_path TEXT NOT NULL,
-                destination_path TEXT
+                destination_path TEXT,
+                is_first_entry INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS audit_entries_operation ON audit_entries(operation_id, id);
+            CREATE INDEX IF NOT EXISTS audit_operations_first_entry ON audit_entries(id) WHERE is_first_entry = 1;
             """;
         schema.ExecuteNonQuery();
 
@@ -58,18 +60,10 @@ public sealed class RenameAuditStore(IConfiguration configuration)
             SELECT first.id, first.operation_id, first.timestamp_utc, first.account, first.rename_mode, (
                 SELECT COUNT(*) FROM audit_entries AS changes WHERE changes.operation_id = first.operation_id
             )
-            FROM (
-                SELECT id, operation_id, timestamp_utc, account, rename_mode
-                FROM audit_entries AS entry
-                WHERE id <= $lastEligibleId
-                  AND NOT EXISTS (
-                      SELECT 1 FROM audit_entries AS earlier
-                      WHERE earlier.operation_id = entry.operation_id AND earlier.id < entry.id
-                  )
-                ORDER BY id DESC
-                LIMIT $limit
-            ) first
+            FROM audit_entries AS first
+            WHERE first.is_first_entry = 1 AND first.id <= $lastEligibleId
             ORDER BY first.id DESC
+            LIMIT $limit
             """;
         command.Parameters.AddWithValue("$lastEligibleId", before is long cursor ? cursor - 1 : long.MaxValue);
         command.Parameters.AddWithValue("$limit", pageSize + 1);
@@ -164,8 +158,13 @@ public sealed class RenameAuditStore(IConfiguration configuration)
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO audit_entries (operation_id, timestamp_utc, account, rename_mode, action, source_path, destination_path)
-            VALUES ($id, $timestamp, $account, $mode, $action, $source, $destination)
+            INSERT INTO audit_entries (
+                operation_id, timestamp_utc, account, rename_mode, action, source_path, destination_path, is_first_entry
+            )
+            VALUES (
+                $id, $timestamp, $account, $mode, $action, $source, $destination,
+                NOT EXISTS (SELECT 1 FROM audit_entries WHERE operation_id = $id)
+            )
             """;
         command.Parameters.AddWithValue("$id", entry.OperationId.ToString());
         command.Parameters.AddWithValue("$timestamp", entry.TimestampUtc);
