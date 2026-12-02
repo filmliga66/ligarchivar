@@ -48,6 +48,7 @@ test('renumbering uses the displayed file order and shows the new names', async 
         { ...event.files[1], name: 'f2026-0042' },
         { ...event.files[0], name: 'f2026-0043' },
       ],
+      rename: { operationId: 'test-operation', renamed: 2, deleted: 0, missingAuditEntries: 0 },
     } satisfies EventDetailDto,
   }));
   const fileNames = page.getByRole('cell', { name: /^f2026-\d{4}$/ });
@@ -64,6 +65,28 @@ test('renumbering uses the displayed file order and shows the new names', async 
   expect(request.postDataJSON()).toEqual({ startNumber: 42, fileOrder: ['f2026-0002', 'f2026-0001'] });
 
   await expect(fileNames).toHaveText(['f2026-0042', 'f2026-0043']);
+  await expect(page.getByRole('status')).toContainText('2 Dateien umbenannt, 0 DNG-Dateien gelöscht.');
+});
+
+test('a missing audit entry reports the operation ID and reloads the files that did change', async ({ page }) => {
+  let executed = false;
+  await openEvent(page, (route) => {
+    executed = true;
+    return route.fulfill({
+      status: 500,
+      json: {
+        message: '2 Dateien umbenannt, 0 DNG-Dateien gelöscht. Ein Protokolleintrag fehlt. Vorgangs-ID: test-operation.',
+        rename: { operationId: 'test-operation', renamed: 2, deleted: 0, missingAuditEntries: 1 },
+      },
+    });
+  });
+  await page.route('**/api/events?*', (route) => executed
+    ? route.fulfill({ json: { ...event, files: [{ ...event.files[0], name: 'Neu' }] } })
+    : route.fallback());
+
+  await page.getByRole('button', { name: 'Umbenennen', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Vorgangs-ID: test-operation');
+  await expect(page.getByRole('cell', { name: 'Neu', exact: true })).toBeVisible();
 });
 
 for (const [button, endpoint] of [

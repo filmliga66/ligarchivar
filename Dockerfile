@@ -20,12 +20,14 @@ WORKDIR /app
 # Install curl for the health check and gosu for user switching
 RUN apt-get update && apt-get install -y --no-install-recommends curl gosu \
     && rm -rf /var/lib/apt/lists/*
+RUN install -d -m 0700 /audit
 
 COPY --from=backend-build /app/publish ./
 # Copy frontend build output into wwwroot so ASP.NET serves it as static files
 COPY --from=frontend-build /app/frontend/dist ./wwwroot
 
 ENV ASPNETCORE_ENVIRONMENT=Production
+ENV AUDIT_DIRECTORY=/audit
 
 # Entrypoint script: honour PUID/PGID environment variables so that the
 # process runs as the same user/group that owns the mounted archive files.

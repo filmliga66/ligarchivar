@@ -136,7 +136,8 @@ public class EventDirectory : IFileSystemItem
         return new RenamePlan(Directory.FullName, groups.Select(group => planned[group]).ToImmutableArray());
     }
 
-    public void ExecuteRename(RenamePlan plan, bool allowDngDeletion = false, ILogger? logger = null)
+    public void ExecuteRename(RenamePlan plan, bool allowDngDeletion = false, ILogger? logger = null,
+        Action<RenameEntry>? onChanged = null)
     {
         if (plan.DirectoryPath != Directory.FullName)
             throw new ArgumentException("The rename plan belongs to a different event.", nameof(plan));
@@ -157,6 +158,8 @@ public class EventDirectory : IFileSystemItem
                 {
                     if (entry.DestinationPath is null)
                     {
+                        if (!file.Exists(entry.SourcePath))
+                            throw new FileNotFoundException("The file to delete no longer exists.", entry.SourcePath);
                         logger.LogInformation("Deleting file '{Source}'.", entry.SourcePath);
                         file.Delete(entry.SourcePath);
                     }
@@ -170,6 +173,7 @@ public class EventDirectory : IFileSystemItem
                 {
                     throw new RenameExecutionException(entry.SourcePath, entry.DestinationPath, ex);
                 }
+                onChanged?.Invoke(entry);
             }
         }
         catch (RenameExecutionException)

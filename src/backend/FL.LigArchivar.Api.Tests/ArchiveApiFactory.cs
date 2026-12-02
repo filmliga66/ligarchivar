@@ -19,12 +19,18 @@ public class ArchiveApiFactory : WebApplicationFactory<Program>
 {
     private readonly IFileSystem _fileSystem;
     private readonly IDictionary<string, string?> _configuration;
+    private readonly DirectoryInfo? _temporaryAuditDirectory;
+    private readonly string _auditDirectory;
 
     public ArchiveApiFactory() : this(CreateDefaultMockFileSystem()) { }
 
-    public ArchiveApiFactory(IFileSystem fileSystem, IDictionary<string, string?>? configuration = null)
+    public ArchiveApiFactory(IFileSystem fileSystem, IDictionary<string, string?>? configuration = null,
+        string? auditDirectory = null)
     {
         _fileSystem = fileSystem;
+        if (auditDirectory is null)
+            _temporaryAuditDirectory = Directory.CreateTempSubdirectory("ligarchivar-audit-");
+        _auditDirectory = auditDirectory ?? _temporaryAuditDirectory!.FullName;
         _configuration = configuration ?? new Dictionary<string, string?>
         {
             ["AUTH_USERNAME"] = "test-user",
@@ -38,7 +44,11 @@ public class ArchiveApiFactory : WebApplicationFactory<Program>
         // regardless of any environment variables set on the host machine.
         builder.ConfigureAppConfiguration((_, config) =>
         {
-            config.AddInMemoryCollection(new Dictionary<string, string?> { ["ARCHIVE_ROOT"] = "/archive" });
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ARCHIVE_ROOT"] = "/archive",
+                ["AUDIT_DIRECTORY"] = _auditDirectory,
+            });
             config.AddInMemoryCollection(_configuration);
         });
 
@@ -52,6 +62,14 @@ public class ArchiveApiFactory : WebApplicationFactory<Program>
             services.AddSingleton(_fileSystem);
             services.AddSingleton<ArchiveService>();
         });
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        _temporaryAuditDirectory?.Refresh();
+        if (_temporaryAuditDirectory?.Exists == true)
+            _temporaryAuditDirectory.Delete(recursive: true);
     }
 
     /// <summary>Returns an HttpClient pre-authenticated with the default test credentials.</summary>

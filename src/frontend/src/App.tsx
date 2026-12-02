@@ -19,6 +19,7 @@ export function App() {
     queryClient.setQueryData(['auth-status'], { authenticated: false });
     queryClient.removeQueries({ queryKey: ['archive-tree'] });
     queryClient.removeQueries({ queryKey: ['event'] });
+    queryClient.removeQueries({ queryKey: ['audit'] });
   }
 
   if (authQuery.isLoading) {
