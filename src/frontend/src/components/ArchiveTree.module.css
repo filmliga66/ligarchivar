@@ -40,8 +40,16 @@
   flex-direction: column;
 }
 
+.nodeRow {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .nodeLabel {
   display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 0.25rem;
   padding-top: 0.2rem;
@@ -100,28 +108,28 @@
 }
 
 /* Invalid items shown in red */
-.invalid > .nodeLabel {
+.invalid > .nodeRow > .nodeLabel {
   color: var(--color-error);
 }
 
 /* Ignored items shown muted */
-.ignored > .nodeLabel {
+.ignored > .nodeRow > .nodeLabel {
   color: var(--color-text-muted);
   font-style: italic;
 }
 
 /* Selected event */
-.selected > .nodeLabel {
+.selected > .nodeRow > .nodeLabel {
   background: var(--color-accent);
   color: #fff;
 }
 
-.selected > .nodeLabel .toggle,
-.selected > .nodeLabel .badge {
+.selected > .nodeRow > .nodeLabel .toggle,
+.selected > .nodeRow > .nodeLabel .badge {
   color: rgba(255, 255, 255, 0.8);
 }
 
 /* Event nodes slightly indented visually */
-.event > .nodeLabel {
+.event > .nodeRow > .nodeLabel {
   font-weight: 400;
 }

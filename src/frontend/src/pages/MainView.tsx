@@ -1,11 +1,13 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getTree, getEvent, logout, UnauthorizedError } from '../api/archiveApi';
 import type { EventDetailDto } from '../types/archive';
+import type { OverviewSelection } from '../types/yearOverview';
 import { ArchiveSplitView } from '../components/ArchiveSplitView';
 import { ArchiveTree } from '../components/ArchiveTree';
 import { FileList, type SortMode } from '../components/FileList';
 import { RenameControls } from '../components/RenameControls';
+import { YearOverviewPanel } from '../components/YearOverviewPanel';
 import { AuditView } from './AuditView';
 import styles from './MainView.module.css';
 
@@ -15,9 +17,11 @@ interface MainViewProps {
 
 export function MainView({ onLoggedOut }: MainViewProps) {
   const auditPath = /^\/protokoll(?:\/([^/]+))?\/?$/.exec(window.location.pathname);
+  const cancelOverview = useRef<(() => Promise<void>) | null>(null);
 
   async function handleLogout() {
     try {
+      await cancelOverview.current?.();
       await logout();
     } finally {
       onLoggedOut();
@@ -35,13 +39,14 @@ export function MainView({ onLoggedOut }: MainViewProps) {
           <button className={styles.headerAction} onClick={handleLogout}>Abmelden</button>
         </div>
       </header>
-      {auditPath ? <AuditView operationId={auditPath[1]} /> : <ArchiveView />}
+      {auditPath ? <AuditView operationId={auditPath[1]} /> : <ArchiveView cancelOverview={cancelOverview} />}
     </div>
   );
 }
 
-function ArchiveView() {
+function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Promise<void>) | null> }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [overview, setOverview] = useState<(OverviewSelection & { request: number }) | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>('name');
   const [fileOrder, setFileOrder] = useState<string[]>([]);
   const queryClient = useQueryClient();
@@ -70,8 +75,15 @@ function ArchiveView() {
   });
 
   function handleSelectEvent(path: string) {
+    setOverview(null);
     setSelectedPath(path);
     setEventError(null);
+  }
+
+  function handleSelectOverview(selection: OverviewSelection) {
+    setSelectedPath(null);
+    setEventError(null);
+    setOverview(previous => ({ ...selection, request: (previous?.request ?? 0) + 1 }));
   }
 
   function handleRenamed(updated: EventDetailDto) {
@@ -114,15 +126,17 @@ function ArchiveView() {
         {treeQuery.data && (
           <ArchiveTree
             nodes={treeQuery.data}
-            selectedPath={selectedPath}
+            selectedPath={overview?.path ?? selectedPath}
             onSelectEvent={handleSelectEvent}
+            onSelectOverview={handleSelectOverview}
             onReload={handleReload}
             isReloading={treeQuery.isFetching || eventQuery.isFetching}
           />
         )}
       </>
     )}>
-      {!selectedPath && <p className={styles.hint}>Veranstaltung im Baum auswählen.</p>}
+      {overview && <YearOverviewPanel key={overview.request} selection={overview} cancelRef={cancelOverview} />}
+      {!selectedPath && !overview && <p className={styles.hint}>Veranstaltung im Baum auswählen.</p>}
       {selectedPath && eventQuery.isLoading && !eventDetail && (
         <p className={styles.loading}>Veranstaltung wird geladen…</p>
       )}

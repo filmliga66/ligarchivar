@@ -48,6 +48,10 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IFileSystem, FileSystem>();
 builder.Services.AddSingleton<RenameAuditStore>();
 builder.Services.AddSingleton<ArchiveService>();
+builder.Services.AddSingleton<VideoDurationProbe>();
+builder.Services.AddSingleton<YearOverviewService>();
+builder.Services.AddSingleton<VideoOverviewJobs>();
+builder.Services.AddHostedService(services => services.GetRequiredService<VideoOverviewJobs>());
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
 
