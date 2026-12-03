@@ -8,6 +8,7 @@ import type {
   TreeNodeDto,
 } from '../types/archive';
 import type { AuditEntryDto, AuditPageDto } from '../types/audit';
+import type { RawConversionJob, RawConversionPreview } from '../types/rawConversion';
 import type { PhotoOverviewRow, VideoOverviewStatus, YearOverview } from '../types/yearOverview';
 
 // ── Error types ────────────────────────────────────────────────────────────────
@@ -134,6 +135,32 @@ export async function getTree(path?: string): Promise<TreeNodeDto[]> {
 
 export async function getEvent(path: string): Promise<EventDetailDto> {
   return apiFetch<EventDetailDto>(`/api/events?path=${encodeURIComponent(path)}`);
+}
+
+export function getRawPreview(path: string): Promise<RawConversionPreview> {
+  return apiFetch(`/api/events/raw/preview?${new URLSearchParams({ path })}`);
+}
+
+export async function getRawJob(path: string, signal?: AbortSignal, id?: string): Promise<RawConversionJob | null> {
+  const query = new URLSearchParams({ path });
+  if (id) query.set('id', id);
+  try {
+    return await apiFetch(`/api/events/raw?${query}`, { signal });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export function startRawConversion(path: string, confirmationToken: string): Promise<RawConversionJob> {
+  return apiFetch(`/api/events/raw?${new URLSearchParams({ path })}`, {
+    method: 'POST',
+    body: JSON.stringify({ confirmationToken }),
+  });
+}
+
+export function cancelRawConversion(path: string, id: string): Promise<void> {
+  return apiFetch(`/api/events/raw?${new URLSearchParams({ path, id })}`, { method: 'DELETE' });
 }
 
 export async function renameEvent(

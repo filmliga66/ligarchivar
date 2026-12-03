@@ -1,0 +1,10 @@
+--- a/dng_sdk/source/dng_jxl.cpp
++++ b/dng_sdk/source/dng_jxl.cpp
+@@ -1539,0 +1540 @@
++		#if qDNGUseXMP
+@@ -1576,0 +1578 @@
++		#endif
+@@ -3866,0 +3869 @@
++	#if qDNGUseXMP
+@@ -3906,0 +3910 @@
++	#endif

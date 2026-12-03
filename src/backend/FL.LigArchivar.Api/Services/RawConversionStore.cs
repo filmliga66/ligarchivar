@@ -1,0 +1,232 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using FL.LigArchivar.Api.Models;
+using Microsoft.Data.Sqlite;
+
+namespace FL.LigArchivar.Api.Services;
+
+public sealed class RawConversionStore(RenameAuditStore audit)
+{
+    public void Initialize()
+    {
+        audit.CheckWritable();
+        using var connection = audit.Open(SqliteOpenMode.ReadWrite);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS raw_jobs (
+                id TEXT PRIMARY KEY NOT NULL,
+                event_path TEXT NOT NULL,
+                account TEXT NOT NULL,
+                version TEXT NOT NULL,
+                state TEXT NOT NULL,
+                message TEXT
+            );
+            CREATE INDEX IF NOT EXISTS raw_jobs_event ON raw_jobs(event_path, account);
+            CREATE TABLE IF NOT EXISTS raw_results (
+                job_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                result TEXT NOT NULL,
+                PRIMARY KEY (job_id, ordinal)
+            );
+            CREATE TABLE IF NOT EXISTS raw_protected (
+                file_id TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                PRIMARY KEY (file_id, sha256)
+            );
+            CREATE INDEX IF NOT EXISTS raw_protected_hash ON raw_protected(sha256);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    public void Start(RawConversionJobDto job, string account)
+    {
+        using var connection = audit.Open(SqliteOpenMode.ReadWrite);
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO raw_jobs(id, event_path, account, version, state)
+            VALUES($id, $path, $account, $version, $state)
+            """;
+        command.Parameters.AddWithValue("$id", job.Id.ToString());
+        command.Parameters.AddWithValue("$path", job.EventPath);
+        command.Parameters.AddWithValue("$account", account);
+        command.Parameters.AddWithValue("$version", job.ConverterVersion);
+        command.Parameters.AddWithValue("$state", job.State);
+        command.ExecuteNonQuery();
+        for (var index = 0; index < job.Files.Length; index++)
+            WriteFile(connection, transaction, job.Id, index, job.Files[index]);
+        transaction.Commit();
+    }
+
+    public void Finish(Guid id, string state, string? message)
+    {
+        using var connection = audit.Open(SqliteOpenMode.ReadWrite);
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE raw_jobs SET state = $state, message = $message WHERE id = $id";
+        command.Parameters.AddWithValue("$state", state);
+        command.Parameters.AddWithValue("$message", (object?)message ?? DBNull.Value);
+        command.Parameters.AddWithValue("$id", id.ToString());
+        command.ExecuteNonQuery();
+    }
+
+    internal void Record(RawConversionJobDto job, string account, int index, RawConversionFileDto result,
+        string auditAction, RawFileSnapshot? protect = null)
+    {
+        var timestamp = DateTimeOffset.UtcNow;
+        using var connection = audit.Open(SqliteOpenMode.ReadWrite);
+        using var transaction = connection.BeginTransaction();
+        WriteFile(connection, transaction, job.Id, index, result with { TimestampUtc = timestamp });
+        if (protect is not null)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "INSERT OR IGNORE INTO raw_protected(file_id, sha256) VALUES ($identity, $hash)";
+            command.Parameters.AddWithValue("$identity", protect.Identity.FileId);
+            command.Parameters.AddWithValue("$hash", protect.Sha256);
+            command.ExecuteNonQuery();
+        }
+        RenameAuditStore.Insert(connection, transaction, new AuditEntryDto(job.Id, timestamp, account, "raw", auditAction,
+            $"{job.EventPath}/{result.SourceName}", $"{job.EventPath}/{result.TargetName}"));
+        transaction.Commit();
+    }
+
+    public (RawConversionJobDto Job, string Account)[] InterruptedJobs()
+    {
+        using var connection = OpenRead();
+        if (connection is null)
+            return [];
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id, event_path, account, version, state, message FROM raw_jobs WHERE state = 'running'";
+        using var rows = command.ExecuteReader();
+        var jobs = new List<(RawConversionJobDto, string)>();
+        while (rows.Read())
+            jobs.Add((ReadJob(connection, rows), rows.GetString(2)));
+        return jobs.ToArray();
+    }
+
+    public RawConversionJobDto? Get(string eventPath, string account, Guid? id = null)
+    {
+        using var connection = OpenRead();
+        if (connection is null)
+            return null;
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, event_path, account, version, state, message FROM raw_jobs
+            WHERE event_path = $path AND account = $account AND ($id IS NULL OR id = $id)
+            ORDER BY rowid DESC LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$path", eventPath);
+        command.Parameters.AddWithValue("$account", account);
+        command.Parameters.AddWithValue("$id", (object?)id?.ToString() ?? DBNull.Value);
+        using var rows = command.ExecuteReader();
+        return rows.Read() ? ReadJob(connection, rows) : null;
+    }
+
+    internal HashSet<string> ProtectedDeletions(string directoryPath, string[] paths, bool physicalFiles)
+    {
+        using var connection = OpenRead();
+        var protectedPaths = new HashSet<string>(StringComparer.Ordinal);
+        if (!physicalFiles)
+            return protectedPaths;
+        using var directory = OperatingSystem.IsLinux()
+            ? RawArchiveDirectory.Open(directoryPath, requestExclusive: false)
+            : null;
+        using var command = connection?.CreateCommand();
+        if (command is not null)
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM raw_protected WHERE file_id = $id OR sha256 = $hash)";
+        var identity = command?.Parameters.Add("$id", SqliteType.Text);
+        var hash = command?.Parameters.Add("$hash", SqliteType.Text);
+        foreach (var path in paths)
+        {
+            try
+            {
+                var name = Path.GetFileName(path);
+                RawFileIdentity? original = null;
+                if (directory is null && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Die DNG-Datei ist eine Verknüpfung.");
+                using var file = directory is null
+                    ? File.OpenRead(path)
+                    : directory.OpenRegularFile(name, out original);
+                var registered = RawReplacementMarker.IsPresent(file);
+                if (!registered && command is not null)
+                {
+                    identity!.Value = (object?)original?.FileId ?? DBNull.Value;
+                    hash!.Value = Convert.ToHexString(SHA256.HashData(file));
+                    registered = (long)command.ExecuteScalar()! != 0;
+                }
+                if (directory is not null && original != directory.Find(name))
+                    throw new IOException("Die DNG-Datei hat sich während der Prüfung geändert.");
+                if (registered)
+                    protectedPaths.Add(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new RawProvenanceUnavailable(
+                    $"Die Herkunft von '{Path.GetFileName(path)}' konnte nicht geprüft werden. Es wurde keine Datei geändert.", ex);
+            }
+        }
+        return protectedPaths;
+    }
+
+    private SqliteConnection? OpenRead()
+    {
+        var connection = audit.OpenReader();
+        try
+        {
+            if (connection is null)
+                return null;
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('raw_jobs', 'raw_results', 'raw_protected')";
+            return (long)command.ExecuteScalar()! switch
+            {
+                3 => connection,
+                0 => DisposeLegacyConnection(connection),
+                _ => throw new IOException("Der Herkunftsspeicher für DNG-Dateien ist unvollständig."),
+            };
+        }
+        catch
+        {
+            connection?.Dispose();
+            throw;
+        }
+    }
+
+    private static SqliteConnection? DisposeLegacyConnection(SqliteConnection connection)
+    {
+        connection.Dispose();
+        return null;
+    }
+
+    private static RawConversionJobDto ReadJob(SqliteConnection connection, SqliteDataReader row)
+    {
+        var id = row.GetGuid(0);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT result FROM raw_results WHERE job_id = $id ORDER BY ordinal";
+        command.Parameters.AddWithValue("$id", id.ToString());
+        using var results = command.ExecuteReader();
+        var files = new List<RawConversionFileDto>();
+        while (results.Read())
+            files.Add(JsonSerializer.Deserialize<RawConversionFileDto>(results.GetString(0))
+                ?? throw new IOException("Ein Konvertierungsprotokoll ist unvollständig."));
+        return new RawConversionJobDto(id, row.GetString(1), row.GetString(3), row.GetString(4),
+            files.ToArray(), row.IsDBNull(5) ? null : row.GetString(5));
+    }
+
+    private static void WriteFile(SqliteConnection connection, SqliteTransaction transaction, Guid id, int index,
+        RawConversionFileDto result)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO raw_results(job_id, ordinal, result) VALUES ($id, $index, $result)
+            ON CONFLICT(job_id, ordinal) DO UPDATE SET result = excluded.result
+            """;
+        command.Parameters.AddWithValue("$id", id.ToString());
+        command.Parameters.AddWithValue("$index", index);
+        command.Parameters.AddWithValue("$result", JsonSerializer.Serialize(result));
+        command.ExecuteNonQuery();
+    }
+}
+
+internal sealed class RawProvenanceUnavailable(string message, Exception cause) : IOException(message, cause);

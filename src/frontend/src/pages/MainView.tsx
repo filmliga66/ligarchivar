@@ -6,6 +6,7 @@ import type { OverviewSelection } from '../types/yearOverview';
 import { ArchiveSplitView } from '../components/ArchiveSplitView';
 import { ArchiveTree } from '../components/ArchiveTree';
 import { FileList, type SortMode } from '../components/FileList';
+import { RawConversionPanel } from '../components/RawConversionPanel';
 import { RenameControls } from '../components/RenameControls';
 import { YearOverviewPanel } from '../components/YearOverviewPanel';
 import { AuditView } from './AuditView';
@@ -152,6 +153,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
               onReload={handleReload}
             />
           </div>
+          <RawConversionPanel key={eventDetail.path} eventPath={eventDetail.path} />
           <div className={styles.fileSection}>
             <FileList
               event={eventDetail}

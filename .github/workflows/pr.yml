@@ -21,7 +21,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Install FFmpeg for archive video tests
+      - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Restore
@@ -77,3 +77,6 @@ jobs:
 
       - name: Check container startup and audit persistence
         run: sh tools/docker-smoke-test.sh ligarchivar:pr
+
+      - name: Check RAW conversion on disposable volumes
+        run: python3 tools/docker-raw-conversion-test.py ligarchivar:pr
