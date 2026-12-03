@@ -35,6 +35,7 @@ seed_event() {
 }
 
 start
+docker exec "$container" ffprobe -version
 seed_event
 rename_url="$base_url/api/events/rename?path=$event"
 rename=$(docker exec "$container" curl -fsS -b "$cookies" -H 'Content-Type: application/json' \

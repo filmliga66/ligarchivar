@@ -8,6 +8,7 @@ import type {
   TreeNodeDto,
 } from '../types/archive';
 import type { AuditEntryDto, AuditPageDto } from '../types/audit';
+import type { PhotoOverviewRow, VideoOverviewStatus, YearOverview } from '../types/yearOverview';
 
 // ── Error types ────────────────────────────────────────────────────────────────
 
@@ -161,4 +162,30 @@ export function getAuditPage(before: number | null): Promise<AuditPageDto> {
 
 export function getAuditOperation(operationId: string): Promise<AuditEntryDto[]> {
   return apiFetch<AuditEntryDto[]>(`/api/audit/${encodeURIComponent(operationId)}`);
+}
+
+const yearOverviewPath = '/api/archive/year-overview';
+
+export function getPhotoOverview(year: string, signal: AbortSignal): Promise<YearOverview<PhotoOverviewRow>> {
+  return apiFetch(`${yearOverviewPath}/photos?year=${encodeURIComponent(year)}`, { signal });
+}
+
+export function startVideoOverview(year: string, jobId: string, signal: AbortSignal): Promise<{ id: string }> {
+  return apiFetch(`${yearOverviewPath}/video`, {
+    method: 'POST',
+    body: JSON.stringify({ year, jobId }),
+    signal,
+  });
+}
+
+export function getVideoOverview(jobId: string, signal: AbortSignal): Promise<VideoOverviewStatus> {
+  return apiFetch(`${yearOverviewPath}/video/${jobId}`, { signal });
+}
+
+export function cancelVideoOverview(jobId: string): Promise<void> {
+  return apiFetch(`${yearOverviewPath}/video/${jobId}`, {
+    method: 'DELETE',
+    keepalive: true,
+    signal: AbortSignal.timeout(5000),
+  });
 }

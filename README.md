@@ -6,6 +6,7 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
 ## Features
 
 - Browse the 5-level archive hierarchy (Asset → Year → Club → Event → Files)
+- Open **Jahresübersicht** next to a Digitalfoto or Video year for a fresh overview with one row per event. Copy it using **Für Excel kopieren**.
 - Validity color-coding — invalid paths are highlighted in red
 - Sequential rename: renumber files starting from a given number
 - Date-time rename: rename files using their `LastWriteTimeUtc`
@@ -84,6 +85,9 @@ Without a persistent mount, the history is lost when the container is replaced.
 | `AUTH_PASSWORD` | *required* | Login password                                          |
 | `ARCHIVE_ROOT`  | `/archive` | Absolute path inside the container to the archive root  |
 | `AUDIT_DIRECTORY` | `/audit` (Docker) | Writable local directory for the SQLite audit log, outside the archive and web root |
+| `VIDEO_PROBE_MAX_CONCURRENCY` | `2` | Maximum number of simultaneous `ffprobe` processes across all video overviews per server |
+| `VIDEO_PROBE_TIMEOUT_SECONDS` | `30` | Maximum time each file can be probed once a process slot is available |
+| `FFPROBE_PATH` | `ffprobe` | Optional path to the `ffprobe` executable |
 | `PUID`          | (unset)    | UID of the user that owns the archive files on the host |
 | `PGID`          | (unset)    | GID of the user that owns the archive files on the host |
 
@@ -138,6 +142,9 @@ See [Contributing](CONTRIBUTING.md) for local checks and PR review guidance.
 
 - [.NET 11 SDK](https://dotnet.microsoft.com/download)
 - [Node.js 24](https://nodejs.org/) + npm
+- [FFmpeg](https://ffmpeg.org/download.html) on `PATH`: the backend uses `ffprobe`
+  for video overviews, and the API tests also use `ffmpeg` to generate test videos.
+  The Docker image includes both executables.
 
 ### Backend
 
@@ -231,12 +238,21 @@ FL.LigArchivar/
 | GET    | `/api/auth/status`                        | Check authentication status      |
 | GET    | `/api/archive/tree`                       | Full archive tree                |
 | GET    | `/api/archive/tree?path=...`              | Subtree at relative path         |
+| GET    | `/api/archive/year-overview/photos?year=...` | Digitalfoto events and counts of JPG and JPEG files |
+| POST   | `/api/archive/year-overview/video`        | Start with `{ "year": "2022", "jobId": "<new UUID>" }`; returns `202 Accepted` with the job ID and status URL |
+| GET    | `/api/archive/year-overview/video/<id>`   | Poll scanning/probing progress, then read the result or error |
+| DELETE | `/api/archive/year-overview/video/<id>`   | Cancel pending and running probes for the job |
 | GET    | `/api/events?path=...`                    | Event details + file list        |
 | POST   | `/api/events/rename?path=...`             | Sequential rename                |
 | POST   | `/api/events/rename-by-datetime?path=...` | Date-time rename                 |
 | GET    | `/api/audit?before=...&limit=...`          | Audit operations, newest first; omit `before` for the first page, then use `nextBefore` |
 | GET    | `/api/audit/<operation-id>`               | Recorded file changes for a single operation |
 | GET    | `/health`                                 | Health check (for Docker/probes) |
+
+Video jobs belong to the account that starts them and run in memory. An active
+job expires after two minutes without polling; finished results expire after
+five minutes. An overview counts only files directly in each event directory,
+and any missing video duration marks the entire event's total as incomplete.
 
 Both rename endpoints return `200 OK` with updated event details and a `rename`
 summary (`operationId`, `renamed`, `deleted`, `missingAuditEntries`) when the

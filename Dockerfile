@@ -17,8 +17,8 @@ RUN dotnet publish FL.LigArchivar.Api/FL.LigArchivar.Api.csproj \
 FROM mcr.microsoft.com/dotnet/aspnet:11.0
 WORKDIR /app
 
-# Install curl for the health check and gosu for user switching
-RUN apt-get update && apt-get install -y --no-install-recommends curl gosu \
+# Install curl for health checks, gosu for user switching and ffprobe for video overviews.
+RUN apt-get update && apt-get install -y --no-install-recommends curl gosu ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 RUN install -d -m 0700 /audit
 

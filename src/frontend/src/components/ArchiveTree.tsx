@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import type { TreeNodeDto } from '../types/archive';
+import type { OverviewSelection } from '../types/yearOverview';
 import styles from './ArchiveTree.module.css';
 
 interface ArchiveTreeProps {
   nodes: TreeNodeDto[];
   selectedPath: string | null;
   onSelectEvent: (path: string) => void;
+  onSelectOverview: (selection: OverviewSelection) => void;
   onReload?: () => void;
   isReloading?: boolean;
 }
@@ -29,7 +31,7 @@ function collectBranchPaths(nodes: TreeNodeDto[]): string[] {
   return paths;
 }
 
-export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onReload, isReloading }: ArchiveTreeProps) {
+export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onSelectOverview, onReload, isReloading }: ArchiveTreeProps) {
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(new Set());
   const sortedNodes = useMemo(() => sortTree(nodes), [nodes]);
 
@@ -85,6 +87,7 @@ export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onReload, isRe
             node={node}
             selectedPath={selectedPath}
             onSelectEvent={onSelectEvent}
+            onSelectOverview={onSelectOverview}
             expandedPaths={expandedPaths}
             onToggle={handleToggle}
             depth={0}
@@ -99,16 +102,21 @@ interface TreeNodeProps {
   node: TreeNodeDto;
   selectedPath: string | null;
   onSelectEvent: (path: string) => void;
+  onSelectOverview: (selection: OverviewSelection) => void;
   expandedPaths: ReadonlySet<string>;
   onToggle: (path: string) => void;
   depth: number;
 }
 
-function TreeNode({ node, selectedPath, onSelectEvent, expandedPaths, onToggle, depth }: TreeNodeProps) {
+function TreeNode({ node, selectedPath, onSelectEvent, onSelectOverview, expandedPaths, onToggle, depth }: TreeNodeProps) {
   const expanded = expandedPaths.has(node.path);
   const hasChildren = node.children && node.children.length > 0;
   const isSelected = node.path === selectedPath;
   const isEvent = node.nodeType === 'event';
+  const asset = node.path.split('/')[0];
+  const overview = node.nodeType === 'year' && (asset === 'Digitalfoto' || asset === 'Video')
+    ? { path: node.path, year: node.name, medium: asset } as const
+    : null;
 
   function handleClick() {
     if (isEvent) {
@@ -145,28 +153,40 @@ function TreeNode({ node, selectedPath, onSelectEvent, expandedPaths, onToggle, 
   return (
     <li
       className={itemClasses}
-      role={isEvent ? 'treeitem' : 'treeitem'}
+      role="treeitem"
       aria-expanded={hasChildren ? expanded : undefined}
-      aria-selected={isEvent ? isSelected : undefined}
+      aria-selected={isEvent || overview ? isSelected : undefined}
     >
-      <span
-        className={labelClasses}
-        onClick={handleClick}
-        onKeyDown={handleKeyDown}
-        tabIndex={hasChildren || isEvent ? 0 : -1}
-        style={{ paddingLeft: `${depth * 1.25}rem` }}
-      >
-        {hasChildren && (
-          <span className={styles.toggle} aria-hidden>
-            {expanded ? '▾' : '▸'}
-          </span>
+      <div className={styles.nodeRow}>
+        <span
+          className={labelClasses}
+          onClick={handleClick}
+          onKeyDown={handleKeyDown}
+          tabIndex={hasChildren || isEvent ? 0 : -1}
+          style={{ paddingLeft: `${depth * 1.25}rem` }}
+        >
+          {hasChildren && (
+            <span className={styles.toggle} aria-hidden>
+              {expanded ? '▾' : '▸'}
+            </span>
+          )}
+          {!hasChildren && <span className={styles.togglePlaceholder} aria-hidden />}
+          <span className={styles.nodeName}>{node.name}</span>
+          {!node.isValid && node.nodeType !== 'ignored' && (
+            <span className={styles.badge} title="Ungültig">!</span>
+          )}
+        </span>
+        {overview && (
+          <button
+            type="button"
+            className={styles.treeBtn}
+            aria-label={`Jahresübersicht ${overview.medium} ${overview.year}`}
+            onClick={() => onSelectOverview(overview)}
+          >
+            Jahresübersicht
+          </button>
         )}
-        {!hasChildren && <span className={styles.togglePlaceholder} aria-hidden />}
-        <span className={styles.nodeName}>{node.name}</span>
-        {!node.isValid && node.nodeType !== 'ignored' && (
-          <span className={styles.badge} title="Ungültig">!</span>
-        )}
-      </span>
+      </div>
 
       {hasChildren && expanded && (
         <ul className={styles.subtree} role="group">
@@ -176,6 +196,7 @@ function TreeNode({ node, selectedPath, onSelectEvent, expandedPaths, onToggle, 
               node={child}
               selectedPath={selectedPath}
               onSelectEvent={onSelectEvent}
+              onSelectOverview={onSelectOverview}
               expandedPaths={expandedPaths}
               onToggle={onToggle}
               depth={depth + 1}
