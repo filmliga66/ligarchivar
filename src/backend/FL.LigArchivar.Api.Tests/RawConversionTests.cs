@@ -64,11 +64,11 @@ public sealed class RawConversionTests : IDisposable
         var location = CreateEvent();
         File.WriteAllText(Path.Combine(location, "a.CR2"), "a");
         File.WriteAllText(Path.Combine(location, "b.NEF"), "b");
-        var probe = Path.Combine(_root.FullName, "blocking-dnglab");
+        var probe = Path.Combine(_root.FullName, "blocking-dng-converter");
         File.WriteAllText(probe, """
             #!/bin/sh
             if [ "$1" = --version ]; then
-              echo 'dnglab 0.8.0'
+              echo 'ligarchivar-dng 1; Adobe DNG SDK 1.7.1 (2802); LibRaw test'
               exit 0
             fi
             touch "$0.started"
@@ -108,7 +108,7 @@ public sealed class RawConversionTests : IDisposable
         state.State.Should().Be("cancelled");
         state.Files.Should().HaveCount(2);
         state.Files[0].State.Should().Be("failed");
-        state.Files[0].Reason.Should().Contain("nicht konvertieren");
+        state.Files[0].Reason.Should().Contain("nicht konvertiert");
         state.Files[1].State.Should().Be("skipped");
         state.Files.Should().OnlyContain(file => file.SourceStatus == "retained");
         (await StartAsync(client, proposal)).StatusCode.Should().Be(HttpStatusCode.Conflict);
@@ -170,7 +170,7 @@ public sealed class RawConversionTests : IDisposable
         File.WriteAllText(source, "original");
         var audit = Path.Combine(_root.FullName, "audit");
         var id = Guid.NewGuid();
-        await using (var beforeCrash = CreateFactory(converter: Path.Combine(_root.FullName, "missing-dnglab"), auditDirectory: audit))
+        await using (var beforeCrash = CreateFactory(converter: Path.Combine(_root.FullName, "missing-dng-converter"), auditDirectory: audit))
         {
             using var beforeClient = await beforeCrash.CreateAuthenticatedClientAsync();
             var preview = (await beforeClient.GetFromJsonAsync<RawConversionPreviewDto>(PreviewUrl))!;
@@ -218,7 +218,7 @@ public sealed class RawConversionTests : IDisposable
             ["ARCHIVE_ROOT"] = _root.FullName,
             ["AUTH_USERNAME"] = "test-user",
             ["AUTH_PASSWORD"] = "test-password",
-            ["DNGLAB_PATH"] = converter ?? "dnglab",
+            ["RAW_DNG_CONVERTER_PATH"] = converter ?? "ligarchivar-dng",
         }, auditDirectory);
 
     private static Task<HttpResponseMessage> StartAsync(HttpClient client, RawConversionPreviewDto proposal) =>

@@ -4,6 +4,7 @@
 import json
 import runpy
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
-fixtures = runpy.run_path(str(Path(__file__).with_name("check-dnglab-fixtures.py")))
+fixtures = runpy.run_path(str(Path(__file__).with_name("raw-conversion-fixtures.py")))
 require = fixtures["require"]
 
 image = sys.argv[1]
@@ -39,19 +40,20 @@ def api(container, method, endpoint, payload=None):
     return json.loads(response) if response else None
 
 
-def start(archive_volume, audit_volume, exclusive, damage=None):
-    converter = ["-e", "DNGLAB_PATH=/tmp/test-dnglab"] if damage in ("truncated", "pixels") else []
+def start(archive_volume, audit_volume, exclusive, damage=None, source=None, profile="1.4"):
+    converter = ["-e", "RAW_DNG_CONVERTER_PATH=/tmp/test-dng"] if damage in ("truncated", "pixels") else []
     container = docker("run", "--detach",
                        "--mount", f"type=volume,source={archive_volume},target=/archive",
                        "--mount", f"type=volume,source={audit_volume},target=/audit",
                        "-e", f"AUTH_USERNAME={account['username']}", "-e", f"AUTH_PASSWORD={account['password']}",
                        "-e", f"PUID={uid}", "-e", f"PGID={uid}",
-                       "-e", f"RAW_EXCLUSIVE_ARCHIVE={str(exclusive).lower()}", *converter, image).decode().strip()
+                       "-e", f"RAW_EXCLUSIVE_ARCHIVE={str(exclusive).lower()}", "-e", f"RAW_DNG_VERSION={profile}",
+                       *converter, image).decode().strip()
     try:
         in_container(container, "curl", "-fsS", "--max-time", "2", "--retry", "25",
                      "--retry-connrefused", "--retry-max-time", "25", local_url + "/health")
         if converter:
-            install_damaging_converter(container, damage)
+            install_damaging_converter(container, damage, source)
         api(container, "POST", "/api/auth/login", account)
         return container
     except Exception:
@@ -60,33 +62,57 @@ def start(archive_volume, audit_volume, exclusive, damage=None):
         raise
 
 
-def install_damaging_converter(container, damage):
+def tiff_entries(data):
+    endian = {b"II": "<", b"MM": ">"}[bytes(data[:2])]
+    signature, offset = struct.unpack_from(endian + "HI", data, 2)
+    require(signature == 42, "Expected classic TIFF")
+    count, = struct.unpack_from(endian + "H", data, offset)
+    entries = {}
+    for entry in range(offset + 2, offset + 2 + count * 12, 12):
+        tag, field_type, size = struct.unpack_from(endian + "HHI", data, entry)
+        entries[tag] = (field_type, size, entry + 8)
+    return endian, entries
+
+
+def swap_tiles(data):
+    endian, entries = tiff_entries(data)
+    for tag in (324, 325):  # TileOffsets and TileByteCounts
+        field_type, size, field = entries[tag]
+        require(size > 1 and field_type in (3, 4), "Expected at least two tiles")
+        element_size = 2 if field_type == 3 else 4
+        offset = struct.unpack_from(endian + "I", data, field)[0] if size * element_size > 4 else field
+        middle = offset + element_size
+        end = middle + element_size
+        data[offset:end] = data[middle:end] + data[offset:middle]
+
+
+def install_damaging_converter(container, damage, source):
     wrapper = b"""#!/bin/sh
 set -eu
-for target do :; done
+target=${4:-}
 """
     if damage == "truncated":
         wrapper += b"""
-/usr/bin/dnglab "$@"
-if [ "${3:-}" = convert ]; then
+ligarchivar-dng "$@"
+if [ "$1" = convert ]; then
     truncate -s 512 "$target"
 fi
 """
     else:
+        docker("exec", "-i", container, "sh", "-ec", 'cat >/tmp/check-source.CR2', input=source.read_bytes())
+        in_container(container, "ligarchivar-dng", "convert", "1.4", "/tmp/check-source.CR2", "/tmp/reference.dng")
+        altered = bytearray(in_container(container, "cat", "/tmp/reference.dng"))
+        swap_tiles(altered)
+        docker("exec", "-i", container, "sh", "-ec", 'cat >/tmp/different-pixels.dng', input=altered)
         wrapper += b"""
-if [ "${4:-}" = --raw-pixel ] && [ "${target##*.}" = dng ]; then
-    samples=$(mktemp)
-    trap 'rm -f -- "$samples"' EXIT
-    /usr/bin/dnglab "$@" > "$samples"
-    head -c 19 "$samples"
-    printf '\\377'
-    tail -c +21 "$samples"
+if [ "$1" = convert ]; then
+    cp /tmp/different-pixels.dng "$target"
 else
-    exec /usr/bin/dnglab "$@"
+    exec ligarchivar-dng "$@"
 fi
 """
     docker("exec", "-i", container, "sh", "-ec",
-           'cat >/tmp/test-dnglab; chmod 755 /tmp/test-dnglab', input=wrapper)
+           'cat >/tmp/test-dng; chmod 755 /tmp/test-dng', input=wrapper)
 
 
 def fail_removal_intent_write(container):
@@ -107,7 +133,8 @@ def fail_removal_intent_write(container):
         docker("exec", "-i", container, "sh", "-ec", 'cat > "$1"', "sh", database, input=local_database.read_bytes())
 
 
-def convert(container, source, exclusive, damage=None, keep_unreleased_profile=False):
+def convert(container, source, exclusive, damage=None, keep_unreleased_profile=False,
+            expected_version=(1, 4, 0, 0)):
     name = "IMG_bearbeitet.Cr2"
     original = f"{directory}/{name}"
     target = f"{directory}/IMG_bearbeitet.dng"
@@ -151,6 +178,11 @@ def convert(container, source, exclusive, damage=None, keep_unreleased_profile=F
         in_container(container, "sh", "-ec", 'test ! -e "$1"', "sh", target)
     else:
         require(in_container(container, "stat", "-c", "%y", target) == confirmed_time, "DNG timestamp differs")
+        image_data = in_container(container, "cat", target)
+        _, entries = tiff_entries(image_data)
+        field_type, size, field = entries[50706]
+        require(field_type == 1 and size == 4 and image_data[field:field + 4] == bytes(expected_version)
+                and 50828 not in entries, "DNGVersion or embedded RAW differs from the intended profile")
     if expected_removal:
         in_container(container, "sh", "-ec", 'test ! -e "$1"', "sh", original)
     else:
@@ -181,16 +213,18 @@ def verify_rename_protection(container):
     in_container(container, "test", "-f", renamed_dng)
 
 
-def test_installation(source, exclusive, damage=None, keep_unreleased_profile=False):
+def test_installation(source, exclusive, damage=None, keep_unreleased_profile=False,
+                      profile="1.4", expected_version=(1, 4, 0, 0)):
     archive_volume = docker("volume", "create").decode().strip()
     audit_volume = docker("volume", "create").decode().strip()
     empty_audit_volume = None
     container = None
     try:
-        container = start(archive_volume, audit_volume, exclusive, damage)
+        container = start(archive_volume, audit_volume, exclusive, damage, source, profile)
         if damage == "audit-failure":
             fail_removal_intent_write(container)
-        job_id = convert(container, source, exclusive, damage=damage, keep_unreleased_profile=keep_unreleased_profile)
+        job_id = convert(container, source, exclusive, damage=damage, keep_unreleased_profile=keep_unreleased_profile,
+                         expected_version=expected_version)
         docker("rm", "-f", container)
         container = None
         container = start(archive_volume, audit_volume, exclusive)
@@ -235,15 +269,19 @@ def test_installation(source, exclusive, damage=None, keep_unreleased_profile=Fa
 
 
 with tempfile.TemporaryDirectory(prefix="ligarchivar-raw-fixture-") as work:
-    for reference, exclusive in zip(fixtures["FIXTURES"], [True, False], strict=True):
+    for reference, can_replace in zip(fixtures["FIXTURES"], [True, False], strict=True):
         original = Path(work) / "source.CR2"
         fixtures["download_fixture"](original, reference)
-        test_installation(original, exclusive)
+        test_installation(original, exclusive=True, keep_unreleased_profile=not can_replace)
         print(f'{reference["name"]}: container conversion and audit verified', flush=True)
-        if exclusive:
+        if can_replace:
             for damage in ("truncated", "pixels", "audit-failure"):
-                test_installation(original, exclusive, damage=damage)
+                test_installation(original, exclusive=True, damage=damage)
                 print(f'{reference["name"]}: source retained for {damage} DNG data', flush=True)
+        modern_version = (1, 7, 1, 0) if can_replace else (1, 7, 0, 0)
+        test_installation(original, exclusive=False, keep_unreleased_profile=not can_replace,
+                          profile="1.7", expected_version=modern_version)
+        print(f'{reference["name"]}: DNG 1.7 profile read back and verified', flush=True)
     # CC0 full CR2 from a Canon model outside the replacement profiles.
     fixtures["download_fixture"](original, {
         "id": 1018,

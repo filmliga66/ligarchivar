@@ -1,33 +1,49 @@
-# ADR 0001: dnglab für Kamera-RAW → DNG
+# ADR 0001: Adobe DNG SDK für Kamera-RAW → DNG
 
-**Status:** Für [#200](https://github.com/filmliga66/ligarchivar/issues/200) angenommen. Der Wertevergleich ist für zwei Referenzaufnahmen nachgewiesen. Entfernung ist auf ein exklusiv beschreibbares lokales Archiv begrenzt.
-
-## Kontext
-
-Ligarchivar soll Kameraaufnahmen im gewählten Archiv-Event stapelweise verarbeiten. Laut [#200](https://github.com/filmliga66/ligarchivar/issues/200) und [Roadmap](https://github.com/filmliga66/ligarchivar/issues/178) darf ein erfolgreich geprüftes DNG das RAW nach Bestätigung ersetzen; das Kameraoriginal muss dann nicht rekonstruierbar bleiben. Die Wahl des Konverters allein rechtfertigt keine Löschung.
+**Status:** Für [#200](https://github.com/filmliga66/ligarchivar/issues/200) angenommen.
 
 ## Entscheidung
 
-[dnglab 0.8.0](https://github.com/dnglab/dnglab/releases/tag/v0.8.0) als separaten nativen Linux-Prozess verwenden. Das Release stellt Artefakte für amd64 und arm64 bereit. Im Image die Version und den SHA-256-Wert je Architektur festschreiben, die Lizenz mitliefern und den korrespondierenden Quellstand gemäß [LGPL-2.1](https://github.com/dnglab/dnglab/blob/v0.8.0/bin/dnglab/Cargo.toml) zugänglich machen. Versionswechsel erfordern eine erneute Prüfung der Formatliste und der Referenzaufnahmen.
+Ligarchivar verwendet `ligarchivar-dng` als separaten nativen Linux-Prozess.
+LibRaw dekodiert das herstellerspezifische RAW; das
+[Adobe DNG SDK](https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/digital-negative.html)
+schreibt den DNG-Container und liest ihn zur Prüfung wieder ein. Das SDK allein
+liest keine Kamera-RAWs. Der Adobe DNG Converter für Windows/macOS ist ein
+separates Produkt.
 
-[`tools/install-dnglab.sh`](../../tools/install-dnglab.sh) installiert für Docker und CI das jeweilige offizielle Debian-Paket nach SHA-256-Prüfung. Das Paket enthält den Lizenztext unter `/usr/share/doc/dnglab/copyright`. Der [korrespondierende Quellstand](https://github.com/dnglab/dnglab/tree/ae01bcb2d0f8a74f9dfbb9f7b5c7e315c8e668b7) ist der Commit des Release-Tags.
+[`tools/adobe-dng/build.sh`](../../tools/adobe-dng/build.sh) lädt Adobe DNG SDK
+1.7.1 Build 2802 aus der Originalquelle, prüft den SHA-256-Wert und baut den
+Helfer. Das Docker-Image enthält die SDK-Lizenz, den Helfer und die dynamischen
+Laufzeitbibliotheken aus der Ubuntu-Distribution. Das SDK wird ohne XMP gebaut;
+die Prüfung umfasst die übertragenen Aufnahme- und Sensordaten, nicht alle
+Metadaten des Kameraoriginals.
 
-Jede Quelle einzeln mit `convert -c lossless --embed-raw false` in ein privates temporäres Ziel schreiben. Nicht den Verzeichnisscan oder eine Überschreiboption verwenden. Das DNG enthält RAW-Bilddaten ohne zusätzlich eingebettete Originaldatei.
+`RAW_DNG_VERSION=1.4` erzeugt DNG 1.4.0.0 mit verlustfreiem JPEG. `1.7` wählt
+verlustfreies JPEG XL; das SDK schreibt DNG 1.7.1.0 für mosaikbasierte Bilder
+und DNG 1.7.0.0 für lineare Bilder. Der Container speichert kein eingebettetes
+Kameraoriginal. Die Prüfung kontrolliert auch die tatsächlich geschriebene
+DNG-Version und Kompression.
 
-Der [Kandidatenfilter des Releases](https://github.com/dnglab/dnglab/blob/v0.8.0/rawler/src/decoders/mod.rs#L145-L155) und die [dokumentierte Formattabelle](https://github.com/dnglab/dnglab/blob/v0.8.0/README.md#supported-raw-file-formats) sind nicht identisch. Für die Event-Aktion beide Listen abgleichen, einschließlich dokumentierter Varianten wie SRF/SR2; DNG selbst ausschließen. Endungen ohne Beachtung der Schreibweise erkennen. Die Dokumentation unterscheidet versuchte Formate, von Ligarchivar mit Referenzaufnahmen geprüfte Varianten und vom Decoder abgelehnte Dateien. Kein pauschales Erfolgsversprechen für ein Kameramodell allein aufgrund der Endung.
+## Prüfung und Freigabe zur Entfernung
 
-## Alternativen
+Der Verifikationsprozess dekodiert die private RAW-Kopie erneut und liest die
+erste, unentwickelte Bildstufe aus dem geschriebenen DNG. Er vergleicht jedes
+Sample einschließlich der Randbereiche, außerdem Bildtyp, Abmessungen, aktive
+Fläche, Beschnitt, Bittiefe, Kanalanordnung, Farbfilter, Schwarz- und Weißwerte,
+Orientierung, Kamera sowie die vorhandene EXIF-Aufnahmezeit. Ligarchivar
+veröffentlicht die Datei erst nach erfolgreicher Prüfung.
 
-| Werkzeug | Vorteil | Entscheidender Nachteil für Ligarchivar |
-|---|---|---|
-| [Adobe DNG Converter](https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/adobe-dng-converter.html) | Dokumentierte Kameraunterstützung und Kommandozeile; als Vergleichswerkzeug geeignet. | Nur Windows/macOS unterstützt. Separater Dienst oder nicht unterstützte Laufzeit nötig; Weitergaberecht im eigenen Image nicht belegt. |
-| [digiKam](https://docs.digikam.org/en/batch_queue/dng_converter.html) | Linux-Anwendung mit verlustfreier RAW→DNG-Stapelverarbeitung. | Dokumentierter Ablauf ist grafisch. Keine unterstützte, ausgelieferte Headless-Konvertierung belegt. |
-| [Fimagena/raw2dng](https://github.com/Fimagena/raw2dng) | Native Linux-CLI für Mosaik-DNG. | Alter Quellstand, Eigenbau mit LibRaw, Exiv2 und Adobe-SDKs; zusätzlicher Wartungs- und Abnahmeaufwand. |
+[`tools/docker-raw-conversion-test.py`](../../tools/docker-raw-conversion-test.py)
+überprüft beide Ausgabeprofile mit den CC0-Referenzen Canon EOS 350D Voll-CR2
+(Datei 758) und Canon EOS 40D sRAW (2102) aus [raw.pixls.us](https://raw.pixls.us/).
+Vertauschte Bildkacheln und abgeschnittene DNGs müssen die Prüfung verfehlen.
+Nur das geprüfte Sensorlayout der EOS 350D Voll-CR2 ist zur Entfernung
+freigegeben. Bei sRAW produziert LibRaw bereits rekonstruierte und begrenzte
+RGB-Samples; ihr verlustfreier Erhalt im DNG belegt nicht den Erhalt der
+ursprünglichen sRAW-Samples. Das Original bleibt daher erhalten. Ein EOS-20D-CR2
+prüft die Konvertierung mit RAW-Erhalt für eine weitere Variante.
 
-## Folgen und Freigabegrenze
-
-dnglab bezeichnet sich als Alpha. Ein erfolgreicher Prozess, eine lesbare Vorschau oder eine korrekte Dateiendung beweisen keine vollständige Konvertierung. Vor Freigabe mit echten, rechtmäßig nutzbaren Kameraaufnahmen einen Vergleich von Quelle und zurückgelesenem DNG-Hauptbild nachweisen: Bildmaße, Bildtyp, dekodierte Bildwerte, Aufnahmezeit und Kameramodell (soweit vorhanden). Voll-CR2 mit Sensormosaik und lineare Canon-Varianten getrennt beurteilen; siehe [CR2-Decoder](https://github.com/dnglab/dnglab/blob/v0.8.0/rawler/src/decoders/cr2.rs#L260-L283). Herstellerspezifische Daten werden nicht vollständig garantiert.
-
-[`tools/check-dnglab-fixtures.py`](../../tools/check-dnglab-fixtures.py) reproduziert den Vergleich mit zwei CC0-Aufnahmen aus [raw.pixls.us](https://raw.pixls.us/): Canon EOS 350D Voll-RAW (Datei 758) und Canon EOS 40D sRAW (Datei 2102). `analyze --raw-pixel` dekodiert das vollständige Hauptbild auf beiden Seiten als 16-Bit-PNM: P5 für ein Mosaik, P6 für die drei linearen Kanäle. Header und sämtliche Big-Endian-Samples müssen bytegleich sein, einschließlich der Werte außerhalb der aktiven Bildfläche. Die aktive Fläche, der Beschnitt, die Sample-Bittiefe, der DNG-Bildtyp, die Kanalanordnung und beim Mosaik das CFA-Muster relativ zur aktiven Fläche werden separat geprüft. Aufnahmezeit und Kameramodell stimmen für beide Aufnahmen überein. Das prüft die genannten Varianten mit dem Decoder von dnglab; es belegt weder vollständigen Erhalt proprietärer Metadaten noch die Vergleichbarkeit beliebiger RAW-Formate.
-
-Weitere Varianten können bei übereinstimmenden dekodierten Werten und Metadaten konvertiert werden; ohne ein freigegebenes Sensorlayout erfolgt keine Quellenentfernung. Kollisionen, Unterbrechungen und Protokollfehler dürfen keine nachträgliche automatische Löschung auslösen. Das erzeugte Ersatz-DNG muss beim späteren Umbenennen auch dann geschützt bleiben, wenn kein gleichnamiges JPEG existiert.
+Die Quellenentfernung setzt außerdem ein exklusiv beschreibbares lokales
+Archiv, sichere Veröffentlichung und dauerhafte Protokollierung voraus.
+Ein Neustart darf eine unterbrochene Entfernung nicht wiederholen. Bereits
+veröffentlichte Ersatz-DNGs bleiben beim Umbenennen geschützt.

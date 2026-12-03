@@ -7,7 +7,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FL.LigArchivar.Api.Services;
 
-public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore store, DngLabConverter converter,
+public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore store, AdobeDngConverter converter,
     IConfiguration configuration, ILogger<RawConversionJobs> logger) : BackgroundService
 {
     private readonly byte[] _confirmationKey = RandomNumberGenerator.GetBytes(32);
@@ -47,7 +47,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             if (!plan.Files.Any(file => file.Candidate.ExclusionReason is null))
                 throw new RawConversionConflict("Es gibt keine konvertierbaren Kandidaten.");
 
-            var job = new RawConversionJobDto(id, path, DngLabConverter.Version, "running",
+            var job = new RawConversionJobDto(id, path, converter.Version, "running",
                 plan.Files.Select(file => new RawConversionFileDto(file.Candidate.SourceName, file.Candidate.TargetName,
                     "pending", file.Snapshot is null ? "unknown" : "retained", file.Candidate.ExclusionReason,
                     SourceFileId: file.Snapshot?.Identity.FileId, SourceSha256: file.Snapshot?.Sha256)).ToArray());

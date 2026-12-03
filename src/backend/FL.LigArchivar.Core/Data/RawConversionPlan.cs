@@ -4,7 +4,7 @@ public sealed record RawConversionEntry(string SourceName, string TargetName, st
 
 public static class RawConversionPlan
 {
-    // dnglab 0.8.0's candidate list and documented Sony extensions. DNG is already converted.
+    // Candidate extensions only: camera and sensor support are decided by the converter.
     private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".3fr", ".ari", ".arw", ".cr2", ".cr3", ".crm", ".crw", ".dcr", ".dcs", ".erf",

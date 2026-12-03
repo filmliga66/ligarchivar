@@ -10,6 +10,7 @@ services:
       - AUTH_USERNAME=${AUTH_USERNAME:-fl-admin}
       - AUTH_PASSWORD=${AUTH_PASSWORD:?Set AUTH_PASSWORD to a non-empty password}
       - ARCHIVE_ROOT=/archive
+      - RAW_DNG_VERSION=${RAW_DNG_VERSION:-1.4}
       # Set these to the UID/GID of the user that owns the archive files
       # on the host so the container process can read and rename them.
       # - PUID=1000

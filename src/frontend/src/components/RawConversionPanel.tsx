@@ -40,7 +40,7 @@ export function RawConversionResult({ job }: { job: RawConversionJob }) {
       {job.state === 'running' && <progress aria-label="RAW-Fortschritt" value={finished} max={job.files.length} />}
       {job.state !== 'running' && <p>{created} erstellt · {skipped} übersprungen · {failed} fehlgeschlagen</p>}
       {job.message && <p role="alert">{job.message}</p>}
-      <p>dnglab {job.converterVersion}</p>
+      <p>Konverter: {job.converterVersion}</p>
       <div className={styles.results}>
         <table aria-label="Ergebnis der RAW-Konvertierung">
           <thead><tr><th>RAW</th><th>DNG</th><th>Ergebnis</th><th>Quelle</th></tr></thead>

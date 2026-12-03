@@ -36,6 +36,7 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
          - AUTH_USERNAME=${AUTH_USERNAME:-fl-admin}
          - AUTH_PASSWORD=${AUTH_PASSWORD:?Set AUTH_PASSWORD to a non-empty password}
          - ARCHIVE_ROOT=/archive
+         - RAW_DNG_VERSION=${RAW_DNG_VERSION:-1.4}
          # Set these to the UID/GID of the user that owns the archive files
          # on the host so the container process can read and rename them.
          # - PUID=1000
@@ -90,8 +91,9 @@ Without a persistent mount, the history is lost when the container is replaced.
 | `VIDEO_PROBE_TIMEOUT_SECONDS` | `30` | Maximum time each file can be probed once a process slot is available |
 | `FFPROBE_PATH` | `ffprobe` | Optional path to the `ffprobe` executable |
 | `RAW_EXCLUSIVE_ARCHIVE` | `false` | Allow confirmed RAW removal only with the exclusive local-archive setup described below |
-| `DNGLAB_PATH` | `dnglab` | Optional path to the pinned dnglab 0.8.0 executable |
-| `DNGLAB_TIMEOUT_SECONDS` | `90` | Timeout for each dnglab process |
+| `RAW_DNG_VERSION` | `1.4` | DNG output profile: `1.4` (lossless JPEG) or `1.7` (lossless JPEG XL) |
+| `RAW_DNG_CONVERTER_PATH` | `ligarchivar-dng` | Path to the bundled converter, useful for installations outside Docker |
+| `RAW_DNG_TIMEOUT_SECONDS` | `90` | Timeout in seconds for each conversion or verification process (1–3600) |
 | `PUID`          | (unset)    | UID of the user that owns the archive files on the host |
 | `PGID`          | (unset)    | GID of the user that owns the archive files on the host |
 
@@ -145,25 +147,40 @@ continues if you close the panel or browser. Reopen the event action to check
 progress or cancel between files. Final results and source status are also in
 **Protokoll**.
 
-The Docker image contains [dnglab 0.8.0](https://github.com/dnglab/dnglab/releases/tag/v0.8.0)
-on Linux amd64 and arm64. Outside Docker, install that version on `PATH` or set
-`DNGLAB_PATH`. The installer pins SHA-256 checksums, and the package includes its
-LGPL-2.1 copyright file. See the [converter decision](docs/adr/0001-kamera-raw-konverter.md)
-for the corresponding source and reproducible reference checks.
+The Docker image contains `ligarchivar-dng`. LibRaw decodes the camera RAW and
+the [Adobe DNG SDK](https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/digital-negative.html)
+writes and reads the DNG. The SDK build is pinned and its license is included in
+the image. Outside Docker, put the helper with the pinned SDK on `PATH` or set
+`RAW_DNG_CONVERTER_PATH`. See the [converter decision](docs/adr/0001-kamera-raw-konverter.md)
+for the build and reference checks.
+
+Set `RAW_DNG_VERSION` on the application container to choose the output profile
+for future conversions. With the provided `docker-compose.yml`, set
+`RAW_DNG_VERSION=1.7` in the Compose `.env` file and recreate the container.
+Omit it or use `1.4` for the default: DNG 1.4.0.0 with lossless JPEG. The
+`1.7` profile uses lossless JPEG XL and writes DNG 1.7.1.0 for mosaics
+or 1.7.0.0 for linear images. Existing DNGs are not changed. The profile does not
+change the verification or removal rules.
 
 Candidate extensions, in any case: `3FR`, `ARI`, `ARW`, `CR2`, `CR3`, `CRM`,
 `CRW`, `DCR`, `DCS`, `ERF`, `FFF`, `IIQ`, `KDC`, `MEF`, `MOS`, `MRW`, `NEF`,
 `NRW`, `ORF`, `ORI`, `PEF`, `QTK`, `RAF`, `RAW`, `RW2`, `RWL`, `SR2`, `SRF`,
 `SRW` and `X3F`. DNGs, companion files and nested directories are ignored.
-Candidate status does not imply support. LigArchivar publishes a DNG when
-dnglab decodes both files and all decoded samples, dimensions, camera and
-capture time (when present) match. **Canon EOS 350D full CR2** and **Canon EOS
-40D sRAW (1944 × 1296)** also have reference-checked sensor layouts, making them
-eligible for RAW replacement. Other variants can be converted, but their RAWs
-remain in place; the result shows the extent of verification. Failed decoding
-or differing values are reported per file. The new file keeps the RAW's filesystem
-modification time. DNGs do not embed the original or promise preservation of
-all proprietary camera metadata. Existing targets are never overwritten.
+Candidate status does not imply support. The converter handles single-image,
+16-bit integer buffers in a supported Bayer, monochrome or linear RGB layout
+when the required sensor and color data are available. LigArchivar decodes the
+source again, reads back the written DNG and compares all samples including
+sensor margins, dimensions, crop, layout, black and white levels, camera,
+orientation and capture time (when present). Failed decoding or differing
+values are reported per file; the RAW stays and no DNG is published.
+
+**Canon EOS 350D full CR2** has a reference-checked sensor layout and is eligible
+for RAW replacement. The **Canon EOS 40D sRAW** reference also passes the
+round-trip check, but its source stays because LibRaw reconstructs and clips the
+linear channels when decoding sRAW. Sources from other unapproved variants also
+stay. The DNG keeps the RAW's filesystem modification time. It does not embed
+the original or preserve all camera metadata (including MakerNotes and XMP).
+Existing targets are never overwritten.
 
 ### Optional RAW replacement on an exclusive local archive
 
