@@ -155,11 +155,13 @@ Candidate extensions, in any case: `3FR`, `ARI`, `ARW`, `CR2`, `CR3`, `CRM`,
 `CRW`, `DCR`, `DCS`, `ERF`, `FFF`, `IIQ`, `KDC`, `MEF`, `MOS`, `MRW`, `NEF`,
 `NRW`, `ORF`, `ORI`, `PEF`, `QTK`, `RAF`, `RAW`, `RW2`, `RWL`, `SR2`, `SRF`,
 `SRW` and `X3F`. DNGs, companion files and nested directories are ignored.
-Candidate status does not imply support. LigArchivar currently publishes
-verified DNGs for **Canon EOS 350D full CR2** and **Canon EOS 40D sRAW
-(1944 × 1296)**. Other variants fail with a per-file reason and the RAW
-remains in place. The check compares all decoded samples, image layout, camera
-and capture time (when present). The new file keeps the RAW's filesystem
+Candidate status does not imply support. LigArchivar publishes a DNG when
+dnglab decodes both files and all decoded samples, dimensions, camera and
+capture time (when present) match. **Canon EOS 350D full CR2** and **Canon EOS
+40D sRAW (1944 × 1296)** also have reference-checked sensor layouts, making them
+eligible for RAW replacement. Other variants can be converted, but their RAWs
+remain in place; the result shows the extent of verification. Failed decoding
+or differing values are reported per file. The new file keeps the RAW's filesystem
 modification time. DNGs do not embed the original or promise preservation of
 all proprietary camera metadata. Existing targets are never overwritten.
 

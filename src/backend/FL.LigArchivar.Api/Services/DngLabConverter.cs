@@ -19,7 +19,7 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
             throw new IOException($"Für diese Prüfung wird dnglab {Version} benötigt.");
     }
 
-    public async Task VerifyConversionAsync(string source, string target, CancellationToken token)
+    public async Task<DngVerification> VerifyConversionAsync(string source, string target, CancellationToken token)
     {
         await RunTextAsync(["convert", "-c", "lossless", "--embed-raw", "false", source, target], token);
         RawReplacementMarker.Append(target);
@@ -27,19 +27,20 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
         {
             var sourceInfo = await ReadMetadataAsync(source, token);
             var targetInfo = await ReadMetadataAsync(target, token);
-            var profile = GetProfile(source, sourceInfo);
+            var profile = GetReplacementProfile(source, sourceInfo);
             if (sourceInfo != targetInfo)
                 throw new IOException("Aktive Bildfläche, Bittiefe oder Aufnahmedaten stimmen nicht überein.");
 
             var structure = await RunTextAsync(["analyze", "--structure", "--json", target], token);
-            ValidateStructure(structure, targetInfo, profile);
+            var channels = ValidateStructure(structure, targetInfo, profile);
             var header = FormattableString.Invariant(
-                $"P{(profile.Channels == 1 ? 5 : 6)} {sourceInfo.Width} {sourceInfo.Height} 65535\n");
-            var pixels = checked((long)sourceInfo.Width * sourceInfo.Height * profile.Channels * 2);
+                $"P{(channels == 1 ? 5 : 6)} {sourceInfo.Width} {sourceInfo.Height} 65535\n");
+            var pixels = checked((long)sourceInfo.Width * sourceInfo.Height * channels * 2);
             var original = await ReadPixelsAsync(source, Encoding.ASCII.GetBytes(header), pixels, token);
             var converted = await ReadPixelsAsync(target, Encoding.ASCII.GetBytes(header), pixels, token);
             if (!original.SequenceEqual(converted))
                 throw new IOException("Die dekodierten RAW-Bildwerte stimmen nicht überein.");
+            return profile is null ? DngVerification.DecodedSamples : DngVerification.FullLayout;
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException
             or FormatException or OverflowException or EndOfStreamException)
@@ -72,7 +73,7 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
             size.GetProperty("w").GetInt32(), size.GetProperty("h").GetInt32());
     }
 
-    private static Profile GetProfile(string source, RawMetadata metadata)
+    private static Profile? GetReplacementProfile(string source, RawMetadata metadata)
     {
         using var file = File.OpenRead(source);
         Span<byte> header = stackalloc byte[12];
@@ -85,10 +86,10 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
             if (metadata is { Model: "EOS 40D", Width: 1944, Height: 1296 })
                 return new Profile(3, 34892, null);
         }
-        throw new IOException("Für diese RAW-Variante ist kein vollständiger Bildvergleich freigegeben.");
+        return null;
     }
 
-    private static void ValidateStructure(string json, RawMetadata metadata, Profile profile)
+    private static int ValidateStructure(string json, RawMetadata metadata, Profile? profile)
     {
         using var document = JsonDocument.Parse(json);
         var tiff = document.RootElement.GetProperty("data").GetProperty("fileStructure").GetProperty("dng")
@@ -99,25 +100,42 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
             throw new IOException("Das Ergebnis ist kein DNG ohne eingebettetes RAW.");
 
         var main = directories.Where(entries => Tag(entries, 254).SequenceEqual([0])).ToArray();
-        if (main.Length != 1 || metadata.ActiveArea is not { } area
-            || !Tag(main[0], 262).SequenceEqual([profile.Photometric])
-            || !Tag(main[0], 259).SequenceEqual([7])
-            || !Tag(main[0], 258).SequenceEqual(Enumerable.Repeat(16, profile.Channels))
-            || !Tag(main[0], 277).SequenceEqual([profile.Channels])
-            || !Tag(main[0], 284).SequenceEqual([1])
-            || !Tag(main[0], 50829).SequenceEqual([area.Y, area.X, area.Y + area.Height, area.X + area.Width]))
+        if (main.Length != 1 || metadata.Width <= 0 || metadata.Height <= 0)
+            throw new IOException("Das DNG enthält kein eindeutiges RAW-Hauptbild.");
+        var image = main[0];
+        var photometric = Tag(image, 262).SingleOrDefault();
+        var channels = photometric switch
+        {
+            1 or 32803 => 1, // monochrome or CFA mosaic
+            34892 => 3, // LinearRaw, not rendered RGB
+            _ => 0,
+        };
+        var borders = metadata.ActiveArea is { } area
+            ? new[] { area.Y, area.X, area.Y + area.Height, area.X + area.Width }
+            : [];
+        if (channels == 0
+            || !Tag(image, 259).SequenceEqual([7])
+            || !Tag(image, 258).SequenceEqual(Enumerable.Repeat(16, channels))
+            || !Tag(image, 277).SequenceEqual([channels])
+            || !Tag(image, 284).SequenceEqual([1])
+            || !Tag(image, 50829).SequenceEqual(borders))
             throw new IOException("RAW-Bildtyp, aktive Fläche oder Sample-Anordnung im DNG sind unerwartet.");
-        if (profile.Cfa is { } cfa)
+
+        if (profile is not null && (profile.Channels != channels || profile.Photometric != photometric
+            || metadata.ActiveArea is null))
+            throw new IOException("RAW-Bildtyp oder aktive Fläche stimmen nicht mit der freigegebenen Variante überein.");
+        if (profile?.Cfa is { } cfa && metadata.ActiveArea is { } active)
         {
             // DNG records the CFA relative to the active area; the camera pattern starts at the sensor origin.
             var shifted = Enumerable.Range(0, 4)
-                .Select(index => cfa[((index / 2 + area.Y) % 2) * 2 + (index % 2 + area.X) % 2]);
-            if (!Tag(main[0], 33421).SequenceEqual([2, 2])
-                || !Tag(main[0], 33422).SequenceEqual(shifted)
-                || !Tag(main[0], 50710).SequenceEqual([0, 1, 2])
-                || !Tag(main[0], 50711).SequenceEqual([1]))
+                .Select(index => cfa[((index / 2 + active.Y) % 2) * 2 + (index % 2 + active.X) % 2]);
+            if (!Tag(image, 33421).SequenceEqual([2, 2])
+                || !Tag(image, 33422).SequenceEqual(shifted)
+                || !Tag(image, 50710).SequenceEqual([0, 1, 2])
+                || !Tag(image, 50711).SequenceEqual([1]))
                 throw new IOException("Das Farbfiltermuster des DNG stimmt nicht mit dem RAW überein.");
         }
+        return channels;
     }
 
     private static IEnumerable<JsonElement> ImageDirectories(JsonElement directory)
@@ -245,4 +263,10 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
     private sealed record Profile(int Channels, int Photometric, int[]? Cfa);
     private sealed record RawMetadata(int Width, int Height, int BitDepth, Area? ActiveArea, Area? CropArea,
         string? Make, string? Model, string? CaptureTime, string? CaptureOffset, string? CaptureSubseconds);
+}
+
+public enum DngVerification
+{
+    DecodedSamples,
+    FullLayout,
 }

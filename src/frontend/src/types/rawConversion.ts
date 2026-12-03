@@ -17,6 +17,7 @@ export interface RawConversionFile {
   state: 'pending' | 'verified' | 'created' | 'skipped' | 'failed' | 'interrupted';
   sourceStatus: 'retained' | 'removing' | 'removed' | 'unknown';
   reason: string | null;
+  verification?: 'complete' | 'samples' | null;
 }
 
 export interface RawConversionJob {

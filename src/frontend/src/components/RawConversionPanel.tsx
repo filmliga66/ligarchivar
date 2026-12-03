@@ -49,7 +49,11 @@ export function RawConversionResult({ job }: { job: RawConversionJob }) {
               <tr key={file.sourceName}>
                 <td>{file.sourceName}</td>
                 <td>{file.targetName}</td>
-                <td>{fileLabels[file.state]}{file.reason && <><br />{file.reason}</>}</td>
+                <td>
+                  {fileLabels[file.state]}
+                  {file.verification === 'samples' && <><br />Dekodierte Bildwerte geprüft</>}
+                  {file.reason && <><br />{file.reason}</>}
+                </td>
                 <td>{sourceLabels[file.sourceStatus]}</td>
               </tr>
             ))}
@@ -139,14 +143,14 @@ export function RawConversionPanel({ eventPath }: { eventPath: string }) {
                         <tr key={candidate.sourceName}>
                           <td>{candidate.sourceName}</td>
                           <td>{candidate.targetName}</td>
-                          <td>{candidate.exclusionReason ?? (candidate.removeOriginal ? 'Wird entfernt' : 'Bleibt erhalten')}</td>
+                          <td>{candidate.exclusionReason ?? (candidate.removeOriginal ? 'Kann nach vollständiger Prüfung entfernt werden' : 'Bleibt erhalten')}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-              {mayRemove && <p>Geprüfte RAW-Originale werden dauerhaft entfernt. Das DNG enthält keine Kopie des Originals.</p>}
+              {mayRemove && <p>Nur RAW-Originale mit vollständig geprüftem und freigegebenem Sensorlayout werden dauerhaft entfernt. Das DNG enthält keine Kopie des Originals.</p>}
               {canStart && (
                 <button type="button" disabled={start.isPending || start.isError}
                   onClick={() => start.mutate(preview.confirmationToken)}>

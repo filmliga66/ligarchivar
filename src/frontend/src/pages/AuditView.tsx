@@ -20,6 +20,7 @@ const actions: Record<AuditAction, string> = {
   rename: 'Umbenannt',
   delete: 'DNG gelöscht',
   'raw-verified': 'Bilddaten geprüft',
+  'raw-samples-verified': 'Dekodierte Bildwerte geprüft',
   'raw-created': 'DNG erstellt',
   'raw-retained': 'RAW beibehalten oder Entfernung nicht bestätigt',
   'raw-removal-pending': 'RAW-Entfernung vorbereitet',

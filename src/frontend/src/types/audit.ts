@@ -1,5 +1,5 @@
 export type AuditMode = 'sequential' | 'date' | 'raw';
-export type AuditAction = 'rename' | 'delete' | 'raw-verified' | 'raw-created' | 'raw-retained'
+export type AuditAction = 'rename' | 'delete' | 'raw-verified' | 'raw-samples-verified' | 'raw-created' | 'raw-retained'
   | 'raw-removal-pending' | 'raw-removed' | 'raw-skipped' | 'raw-failed' | 'raw-interrupted';
 
 export interface AuditOperationDto {

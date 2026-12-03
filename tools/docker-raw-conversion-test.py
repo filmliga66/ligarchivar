@@ -107,7 +107,7 @@ def fail_removal_intent_write(container):
         docker("exec", "-i", container, "sh", "-ec", 'cat > "$1"', "sh", database, input=local_database.read_bytes())
 
 
-def convert(container, source, expected_removal, damage=None):
+def convert(container, source, exclusive, damage=None, keep_unreleased_profile=False):
     name = "IMG_bearbeitet.Cr2"
     original = f"{directory}/{name}"
     target = f"{directory}/IMG_bearbeitet.dng"
@@ -115,7 +115,8 @@ def convert(container, source, expected_removal, damage=None):
     docker("exec", "-i", "--user", f"{uid}:{uid}", container,
            "sh", "-ec", 'cat > "$1"; touch -m -t 202204030605.07 "$1"', "sh", original, input=source.read_bytes())
     unreadable = f"{directory}/zz-unreadable.CR2"
-    check_independent_failure = expected_removal and damage is None
+    expected_removal = exclusive and not keep_unreleased_profile and damage is None
+    check_independent_failure = expected_removal
     if check_independent_failure:
         in_container(container, "install", "-m", "000", "/dev/null", unreadable)
     confirmed_time = in_container(container, "stat", "-c", "%y", original)
@@ -123,7 +124,7 @@ def convert(container, source, expected_removal, damage=None):
     preview = api(container, "GET", "/api/events/raw/preview" + arguments)
     require(preview["candidates"][0] == {
         "sourceName": name, "targetName": "IMG_bearbeitet.dng", "exclusionReason": None,
-        "removeOriginal": expected_removal,
+        "removeOriginal": exclusive,
     }, f"Unexpected preview: {preview}")
     if check_independent_failure:
         require(len(preview["candidates"]) == 2 and "nicht lesbar" in preview["candidates"][1]["exclusionReason"],
@@ -141,13 +142,16 @@ def convert(container, source, expected_removal, damage=None):
     require(result["state"] == file_state, f"Unexpected conversion result: {result}")
     if damage == "pixels":
         require("Bildwerte" in result["reason"], f"Expected a sample mismatch: {result}")
-    require(result["sourceStatus"] == ("removed" if expected_removal and not damage else "retained"),
+    if keep_unreleased_profile:
+        require(result["verification"] == "samples" and "Sensorlayout" in result["reason"],
+                f"Expected a clear partial verification result: {result}")
+    require(result["sourceStatus"] == ("removed" if expected_removal else "retained"),
             f"Unexpected source state: {result}")
     if file_state == "failed":
         in_container(container, "sh", "-ec", 'test ! -e "$1"', "sh", target)
     else:
         require(in_container(container, "stat", "-c", "%y", target) == confirmed_time, "DNG timestamp differs")
-    if expected_removal and not damage:
+    if expected_removal:
         in_container(container, "sh", "-ec", 'test ! -e "$1"', "sh", original)
     else:
         expected = fixtures["digest"](source)
@@ -177,7 +181,7 @@ def verify_rename_protection(container):
     in_container(container, "test", "-f", renamed_dng)
 
 
-def test_installation(source, exclusive, damage=None):
+def test_installation(source, exclusive, damage=None, keep_unreleased_profile=False):
     archive_volume = docker("volume", "create").decode().strip()
     audit_volume = docker("volume", "create").decode().strip()
     empty_audit_volume = None
@@ -186,7 +190,7 @@ def test_installation(source, exclusive, damage=None):
         container = start(archive_volume, audit_volume, exclusive, damage)
         if damage == "audit-failure":
             fail_removal_intent_write(container)
-        job_id = convert(container, source, expected_removal=exclusive, damage=damage)
+        job_id = convert(container, source, exclusive, damage=damage, keep_unreleased_profile=keep_unreleased_profile)
         docker("rm", "-f", container)
         container = None
         container = start(archive_volume, audit_volume, exclusive)
@@ -199,10 +203,14 @@ def test_installation(source, exclusive, damage=None):
             require(recovered["files"][0]["sourceStatus"] == "retained", "Recovery did not preserve the source")
             in_container(container, "test", "-f", f"{directory}/IMG_bearbeitet.Cr2")
         else:
-            expected = "raw-failed" if damage else ("raw-removed" if exclusive else "raw-retained")
+            expected = "raw-failed" if damage else (
+                "raw-removed" if exclusive and not keep_unreleased_profile else "raw-retained")
         original_entries = [entry["action"] for entry in audit if entry["sourcePath"].endswith("/IMG_bearbeitet.Cr2")]
         require(original_entries[-1] == expected, "Wrong durable source status")
-        if exclusive and not damage:
+        if keep_unreleased_profile:
+            require("raw-samples-verified" in original_entries and "raw-removal-pending" not in original_entries,
+                    "Partial verification was not recorded separately from removal")
+        if exclusive and not damage and not keep_unreleased_profile:
             verify_rename_protection(container)
             renamed = f"{directory}/A_2022-01-02_001_bearbeitet.dng"
             copied = f"{directory}/Restore.dng"
@@ -236,3 +244,11 @@ with tempfile.TemporaryDirectory(prefix="ligarchivar-raw-fixture-") as work:
             for damage in ("truncated", "pixels", "audit-failure"):
                 test_installation(original, exclusive, damage=damage)
                 print(f'{reference["name"]}: source retained for {damage} DNG data', flush=True)
+    # CC0 full CR2 from a Canon model outside the replacement profiles.
+    fixtures["download_fixture"](original, {
+        "id": 1018,
+        "file": "Canon%20-%20EOS%2020D%20-%20RAW%20%283%3A2%29.CR2",
+        "sha256": "db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033",
+    })
+    test_installation(original, exclusive=True, keep_unreleased_profile=True)
+    print("EOS 20D: DNG published; RAW retained without an approved sensor layout", flush=True)

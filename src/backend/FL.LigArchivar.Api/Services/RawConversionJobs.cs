@@ -261,7 +261,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 if (await directory.SnapshotAsync(result.SourceName, token, copy) != file.Snapshot)
                     throw new IOException("Die RAW-Datei stimmt nicht mehr mit der Vorschau überein.");
             }
-            await converter.VerifyConversionAsync(temporarySource, temporaryTarget, token);
+            var verification = await converter.VerifyConversionAsync(temporarySource, temporaryTarget, token);
 
             var verified = await workspace.SnapshotAsync(output, token);
             using (var target = workspace.OpenRegularFile(output, out var identity))
@@ -281,18 +281,25 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 return;
             }
 
-            result = result with { State = "verified", VerifiedSha256 = verified.Sha256 };
-            Record(work, index, result, "raw-verified", verified);
+            var fullLayout = verification == DngVerification.FullLayout;
+            result = result with
+            {
+                State = "verified",
+                VerifiedSha256 = verified.Sha256,
+                Verification = fullLayout ? "complete" : "samples",
+            };
+            Record(work, index, result, fullLayout ? "raw-verified" : "raw-samples-verified", verified);
             current.Publish(workspace, output, result.TargetName);
             published = true;
             result = result with { State = "created" };
             Record(work, index, result, "raw-created");
 
-            if (!file.Candidate.RemoveOriginal || !current.CanRemove(file.Snapshot.Identity))
+            if (!fullLayout || !file.Candidate.RemoveOriginal || !current.CanRemove(file.Snapshot.Identity))
             {
                 Record(work, index, result with
                 {
-                    Reason = "Das Archiv erlaubt keine sichere Entfernung des RAW-Originals.",
+                    Reason = fullLayout ? "Das Archiv erlaubt keine sichere Entfernung des RAW-Originals."
+                        : "Bildwerte und Aufnahmedaten stimmen überein. Das Sensorlayout dieser Variante ist nicht zur Entfernung freigegeben.",
                 }, "raw-retained");
                 return;
             }
