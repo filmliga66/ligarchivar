@@ -29,18 +29,19 @@
   gap: 0.5rem;
 }
 
-.logoutBtn {
+.headerAction {
   padding: 0.25rem 0.75rem;
   font-size: 0.8125rem;
   border: 1px solid var(--color-border);
   border-radius: 4px;
   background: none;
   color: var(--color-text-muted);
+  text-decoration: none;
   cursor: pointer;
   transition: background 0.15s;
 }
 
-.logoutBtn:hover {
+.headerAction:hover {
   background: var(--color-hover);
 }
 

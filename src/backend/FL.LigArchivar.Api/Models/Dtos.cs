@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace FL.LigArchivar.Api.Models;
 
 public record TreeNodeDto(
@@ -14,7 +16,8 @@ public record EventDetailDto(
     string FilePrefix,
     bool IsValid,
     bool IsInPictures,
-    FileGroupDto[] Files
+    FileGroupDto[] Files,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RenameSummaryDto? Rename = null
 );
 
 public record FileGroupDto(
@@ -31,6 +34,8 @@ public record RenameRequestDto(int StartNumber, string[]? FileOrder = null, stri
 public record RenameByDateTimeRequestDto(string? ConfirmationToken = null);
 
 public record RenamePreviewDto(string[] FilesToDelete, string ConfirmationToken);
+
+public record RenameSummaryDto(Guid? OperationId, int Renamed, int Deleted, int MissingAuditEntries);
 
 public record LoginRequestDto(string Username, string Password);
 

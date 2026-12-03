@@ -5,6 +5,7 @@ using System.Text.Json;
 using FL.LigArchivar.Api.Models;
 using FL.LigArchivar.Core;
 using FL.LigArchivar.Core.Data;
+using Microsoft.Data.Sqlite;
 
 namespace FL.LigArchivar.Api.Services;
 
@@ -18,6 +19,7 @@ public sealed class ArchiveService : IDisposable
 
     private readonly IFileSystem _fileSystem;
     private readonly ILogger<ArchiveService> _logger;
+    private readonly RenameAuditStore _audit;
 
     // Write operations are serialized; if already locked, 409 is returned.
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -26,10 +28,12 @@ public sealed class ArchiveService : IDisposable
     // Simple in-memory cache: reload tree on every read request (archive is local I/O).
     // For large archives, consider caching with a stale-on-write invalidation strategy.
 
-    public ArchiveService(IFileSystem fileSystem, ILogger<ArchiveService> logger, IConfiguration configuration)
+    public ArchiveService(IFileSystem fileSystem, ILogger<ArchiveService> logger, IConfiguration configuration,
+        RenameAuditStore audit)
     {
         _fileSystem = fileSystem;
         _logger = logger;
+        _audit = audit;
         _archiveRoot = configuration["ARCHIVE_ROOT"] ?? "/archive";
     }
 
@@ -76,13 +80,14 @@ public sealed class ArchiveService : IDisposable
 
     // ── Rename ────────────────────────────────────────────────────────────────
 
-    public RenameOutcome Rename(string path, RenameRequestDto request) =>
-        Rename(path, request.StartNumber, request.FileOrder, request.ConfirmationToken);
+    public RenameOutcome Rename(string path, RenameRequestDto request, string account) =>
+        Rename(path, request.StartNumber, request.FileOrder, request.ConfirmationToken, account);
 
-    public RenameOutcome RenameByDateTime(string path, string? confirmationToken) =>
-        Rename(path, null, null, confirmationToken);
+    public RenameOutcome RenameByDateTime(string path, string? confirmationToken, string account) =>
+        Rename(path, null, null, confirmationToken, account);
 
-    private RenameOutcome Rename(string path, int? startNumber, string[]? fileOrder, string? confirmationToken)
+    private RenameOutcome Rename(string path, int? startNumber, string[]? fileOrder, string? confirmationToken,
+        string account)
     {
         if (!ValidatePath(path))
             return new RenameFailure(StatusCodes.Status400BadRequest, "Invalid path.");
@@ -125,25 +130,12 @@ public sealed class ArchiveService : IDisposable
                     "Der Umbenennungsplan hat sich geändert. Bitte die Aktion neu starten.");
             }
 
-            eventDir.ExecuteRename(plan, allowDngDeletion: confirmed, logger: _logger);
-            try
-            {
-                return new RenameCompleted(MapToEventDetail(eventDir, path));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                throw new RenameExecutionException(path, ex);
-            }
+            return ExecuteRename(eventDir, path, plan, confirmed, account, startNumber.HasValue ? "sequential" : "date");
         }
         catch (RenameException ex)
         {
             _logger.LogWarning("Rename preflight failed for '{Path}': {Message}", path, ex.Message);
             return new RenameFailure(StatusCodes.Status422UnprocessableEntity, ex.Message);
-        }
-        catch (RenameExecutionException ex)
-        {
-            _logger.LogError(ex, "Rename execution failed for '{Path}'.", path);
-            return new RenameFailure(StatusCodes.Status500InternalServerError, ex.Message);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -156,6 +148,93 @@ public sealed class ArchiveService : IDisposable
             _writeLock.Release();
         }
     }
+
+    private RenameOutcome ExecuteRename(EventDirectory eventDir, string path, RenamePlan plan, bool confirmed,
+        string account, string mode)
+    {
+        if (!plan.Entries.Any(entry => entry.SourcePath != entry.DestinationPath))
+            return new RenameCompleted(MapToEventDetail(eventDir, path) with { Rename = new(null, 0, 0, 0) });
+
+        var operationId = Guid.NewGuid();
+        try
+        {
+            _audit.CheckWritable();
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "The rename audit store is not writable.");
+            return new RenameFailure(StatusCodes.Status503ServiceUnavailable,
+                "Das Protokoll ist nicht beschreibbar. Es wurde keine Datei geändert.");
+        }
+
+        var renamed = 0;
+        var deleted = 0;
+        var missingAuditEntries = 0;
+
+        EventDetailDto? updated = null;
+        string? failure = null;
+        try
+        {
+            eventDir.ExecuteRename(plan, allowDngDeletion: confirmed, logger: _logger, onChanged: RecordChange);
+            updated = MapToEventDetail(eventDir, path);
+        }
+        catch (RenameExecutionException ex)
+        {
+            _logger.LogError(ex, "Rename operation {OperationId} failed for '{Path}'.", operationId, path);
+            failure = ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not reload '{Path}' after rename operation {OperationId}.", path, operationId);
+            failure = new RenameExecutionException(path, ex).Message;
+        }
+
+        var summary = new RenameSummaryDto(operationId, renamed, deleted, missingAuditEntries);
+        if (failure is null && missingAuditEntries == 0)
+            return new RenameCompleted(updated! with { Rename = summary });
+
+        var message = $"{renamed} Dateien umbenannt, {deleted} DNG-Dateien gelöscht.";
+        if (failure is not null)
+            message = $"{failure} {message}";
+        if (missingAuditEntries > 0)
+        {
+            var gap = missingAuditEntries == 1
+                ? "Ein Protokolleintrag fehlt."
+                : $"{missingAuditEntries} Protokolleinträge fehlen.";
+            message += $" {gap} Vorgangs-ID: {operationId}.";
+        }
+        return new RenameFailure(StatusCodes.Status500InternalServerError, message, summary);
+
+        void RecordChange(RenameEntry entry)
+        {
+            var change = new AuditEntryDto(operationId, DateTimeOffset.UtcNow, account, mode,
+                entry.DestinationPath is null ? "delete" : "rename",
+                ToArchivePath(entry.SourcePath),
+                entry.DestinationPath is null ? null : ToArchivePath(entry.DestinationPath));
+
+            if (change.DestinationPath is null)
+                deleted++;
+            else
+                renamed++;
+
+            try
+            {
+                _audit.Append(change);
+            }
+            catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+            {
+                missingAuditEntries++;
+                _logger.LogError(ex,
+                    "Audit entry not saved for successful {Action} in operation {OperationId}: {TimestampUtc}, " +
+                    "{Account}, {RenameMode}, '{SourcePath}' → '{DestinationPath}'.",
+                    change.Action, change.OperationId, change.TimestampUtc, change.Account, change.RenameMode,
+                    change.SourcePath, change.DestinationPath);
+            }
+        }
+    }
+
+    private string ToArchivePath(string path) =>
+        _fileSystem.Path.GetRelativePath(_archiveRoot, path).Replace(_fileSystem.Path.DirectorySeparatorChar, '/');
 
     private byte[] CreateConfirmationProof(string eventDirectory, int? startNumber, string[]? fileOrder, RenamePlan plan)
     {
@@ -244,4 +323,4 @@ public sealed class ArchiveService : IDisposable
 public abstract record RenameOutcome;
 public sealed record RenameCompleted(EventDetailDto Event) : RenameOutcome;
 public sealed record RenameNeedsConfirmation(RenamePreviewDto Preview) : RenameOutcome;
-public sealed record RenameFailure(int StatusCode, string Message) : RenameOutcome;
+public sealed record RenameFailure(int StatusCode, string Message, RenameSummaryDto? Rename = null) : RenameOutcome;

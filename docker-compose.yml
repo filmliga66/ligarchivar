@@ -5,6 +5,7 @@ services:
       - "8080:8080"
     volumes:
       - /path/to/archive:/archive:rw
+      - rename-audit:/audit:rw
     environment:
       - AUTH_USERNAME=${AUTH_USERNAME:-fl-admin}
       - AUTH_PASSWORD=${AUTH_PASSWORD:?Set AUTH_PASSWORD to a non-empty password}
@@ -16,3 +17,6 @@ services:
       # Set to "json" for structured JSON log output (default: plain text).
       # - LOG_FORMAT=json
     restart: unless-stopped
+
+volumes:
+  rename-audit:

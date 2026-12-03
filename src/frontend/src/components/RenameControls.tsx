@@ -9,11 +9,12 @@ interface RenameControlsProps {
   /** Current display order of file names (from FileList sort state) */
   fileOrder: string[];
   onRenamed: (updated: EventDetailDto) => void;
+  onReload: () => void;
 }
 
 type RenameCommand = { kind: 'sequential'; request: RenameRequestDto } | { kind: 'date' };
 
-export function RenameControls({ eventPath, fileOrder, onRenamed }: RenameControlsProps) {
+export function RenameControls({ eventPath, fileOrder, onRenamed, onReload }: RenameControlsProps) {
   const [startNumber, setStartNumber] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ command: RenameCommand; preview: RenamePreviewDto } | null>(null);
@@ -36,6 +37,7 @@ export function RenameControls({ eventPath, fileOrder, onRenamed }: RenameContro
         setError('Umbenennung bereits in Bearbeitung. Bitte warten.');
       } else if (err instanceof ApiError) {
         setError(err.message || `Fehler ${err.status}`);
+        if (err.rename && err.rename.renamed + err.rename.deleted > 0) onReload();
       } else if (err instanceof Error) {
         setError('Verbindungsfehler: ' + err.message);
       } else {
@@ -58,6 +60,8 @@ export function RenameControls({ eventPath, fileOrder, onRenamed }: RenameContro
 
   const isBusy = renameMutation.isPending;
   const pendingKind = isBusy ? renameMutation.variables.command.kind : null;
+  const result = renameMutation.data;
+  const summary = result && !('filesToDelete' in result) ? result.rename : undefined;
 
   return (
     <div className={styles.container}>
@@ -129,6 +133,9 @@ export function RenameControls({ eventPath, fileOrder, onRenamed }: RenameContro
         )}
       </dialog>
 
+      {summary && (
+        <p role="status">{summary.renamed} Dateien umbenannt, {summary.deleted} DNG-Dateien gelöscht.</p>
+      )}
       {error && (
         <div className={styles.errorBanner} role="alert">
           <strong>Fehler:</strong> {error}

@@ -124,6 +124,9 @@ public class RenameConfirmationTests
         var error = await response.Content.ReadFromJsonAsync<Error>();
         error!.Message.Should().Contain("second.jpg").And.Contain("A_2018-05-01_002.jpg")
             .And.Contain("Teiländerungen").And.Contain("neu laden");
+        error.Rename.Should().Be(new RenameSummaryDto(error.Rename!.OperationId, 1, 0, 0));
+        var entries = await client.GetFromJsonAsync<AuditEntryDto[]>($"/api/audit/{error.Rename.OperationId}");
+        entries.Should().ContainSingle().Which.SourcePath.Should().Be($"{EventPath}/first.jpg");
         fs.ReloadFailed.Should().BeTrue();
         Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
         {
@@ -163,7 +166,7 @@ public class RenameConfirmationTests
     }
 
     private sealed record Preview(string[] FilesToDelete, string ConfirmationToken);
-    private sealed record Error(string Message);
+    private sealed record Error(string Message, RenameSummaryDto? Rename);
 
     private sealed class CollisionFileSystem : MockFileSystem
     {

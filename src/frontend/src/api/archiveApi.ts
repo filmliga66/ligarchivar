@@ -4,16 +4,20 @@ import type {
   LoginRequestDto,
   RenameRequestDto,
   RenameResult,
+  RenameSummaryDto,
   TreeNodeDto,
 } from '../types/archive';
+import type { AuditEntryDto, AuditPageDto } from '../types/audit';
 
 // ── Error types ────────────────────────────────────────────────────────────────
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly rename?: RenameSummaryDto;
+  constructor(status: number, message: string, rename?: RenameSummaryDto) {
     super(message);
     this.status = status;
+    this.rename = rename;
     this.name = 'ApiError';
   }
 }
@@ -64,9 +68,11 @@ async function apiFetch<T>(
 
   if (!res.ok) {
     let message = `Request failed with status ${res.status}`;
+    let rename: RenameSummaryDto | undefined;
     try {
-      const body = await res.json() as { message?: string };
+      const body = await res.json() as { message?: string; rename?: RenameSummaryDto };
       if (body.message) message = body.message;
+      rename = body.rename;
     } catch {
       try {
         const text = await res.text();
@@ -75,7 +81,7 @@ async function apiFetch<T>(
         // ignore
       }
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, rename);
   }
 
   // 204 No Content, or 200 with an empty body (e.g. login/logout returning Ok())
@@ -147,4 +153,12 @@ export async function renameEventByDateTime(path: string, confirmationToken?: st
     `/api/events/rename-by-datetime?path=${encodeURIComponent(path)}`,
     { method: 'POST', body: JSON.stringify({ confirmationToken }) },
   );
+}
+
+export function getAuditPage(before: number | null): Promise<AuditPageDto> {
+  return apiFetch<AuditPageDto>(before === null ? '/api/audit' : `/api/audit?before=${before}`);
+}
+
+export function getAuditOperation(operationId: string): Promise<AuditEntryDto[]> {
+  return apiFetch<AuditEntryDto[]>(`/api/audit/${encodeURIComponent(operationId)}`);
 }

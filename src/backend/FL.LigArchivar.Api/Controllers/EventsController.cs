@@ -41,7 +41,7 @@ public class EventsController : ControllerBase
     /// </summary>
     [HttpPost("rename")]
     public IActionResult Rename([FromQuery] string path, [FromBody] RenameRequestDto request) =>
-        ToActionResult(_archiveService.Rename(path, request));
+        ToActionResult(_archiveService.Rename(path, request, User.Identity!.Name!));
 
     /// <summary>
     /// DateTime-based rename. Acquires write lock; returns 409 if locked.
@@ -50,13 +50,14 @@ public class EventsController : ControllerBase
     [HttpPost("rename-by-datetime")]
     public IActionResult RenameByDateTime([FromQuery] string path,
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RenameByDateTimeRequestDto? request) =>
-        ToActionResult(_archiveService.RenameByDateTime(path, request?.ConfirmationToken));
+        ToActionResult(_archiveService.RenameByDateTime(path, request?.ConfirmationToken, User.Identity!.Name!));
 
     private IActionResult ToActionResult(RenameOutcome outcome) => outcome switch
     {
         RenameCompleted completed => Ok(completed.Event),
         RenameNeedsConfirmation confirmation => Accepted(confirmation.Preview),
-        RenameFailure failure => StatusCode(failure.StatusCode, new { message = failure.Message }),
+        RenameFailure { Rename: null } failure => StatusCode(failure.StatusCode, new { failure.Message }),
+        RenameFailure failure => StatusCode(failure.StatusCode, new { failure.Message, failure.Rename }),
         _ => throw new ArgumentOutOfRangeException(nameof(outcome)),
     };
 }

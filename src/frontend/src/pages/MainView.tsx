@@ -6,6 +6,7 @@ import { ArchiveSplitView } from '../components/ArchiveSplitView';
 import { ArchiveTree } from '../components/ArchiveTree';
 import { FileList, type SortMode } from '../components/FileList';
 import { RenameControls } from '../components/RenameControls';
+import { AuditView } from './AuditView';
 import styles from './MainView.module.css';
 
 interface MainViewProps {
@@ -13,6 +14,33 @@ interface MainViewProps {
 }
 
 export function MainView({ onLoggedOut }: MainViewProps) {
+  const auditPath = /^\/protokoll(?:\/([^/]+))?\/?$/.exec(window.location.pathname);
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } finally {
+      onLoggedOut();
+    }
+  }
+
+  return (
+    <div className={styles.layout}>
+      <header className={styles.header}>
+        <span className={styles.brand}>LigArchivar</span>
+        <div className={styles.headerActions}>
+          <a className={styles.headerAction} href={auditPath ? '/' : '/protokoll'}>
+            {auditPath ? 'Archiv' : 'Protokoll'}
+          </a>
+          <button className={styles.headerAction} onClick={handleLogout}>Abmelden</button>
+        </div>
+      </header>
+      {auditPath ? <AuditView operationId={auditPath[1]} /> : <ArchiveView />}
+    </div>
+  );
+}
+
+function ArchiveView() {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>('name');
   const [fileOrder, setFileOrder] = useState<string[]>([]);
@@ -62,14 +90,6 @@ export function MainView({ onLoggedOut }: MainViewProps) {
     setFileOrder(order);
   }, []);
 
-  async function handleLogout() {
-    try {
-      await logout();
-    } finally {
-      onLoggedOut();
-    }
-  }
-
   const [eventError, setEventError] = useState<string | null>(null);
 
   const eventErrorMsg = eventQuery.error instanceof Error
@@ -87,73 +107,47 @@ export function MainView({ onLoggedOut }: MainViewProps) {
   const eventDetail: EventDetailDto | undefined = eventQuery.data;
 
   return (
-    <div className={styles.layout}>
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <header className={styles.header}>
-        <span className={styles.brand}>LigArchivar</span>
-        <div className={styles.headerActions}>
-          <button className={styles.logoutBtn} onClick={handleLogout}>
-            Abmelden
-          </button>
-        </div>
-      </header>
-
-      {/* ── Body ───────────────────────────────────────────────────────────── */}
-      <ArchiveSplitView sidebar={(
-        <>
-          {treeQuery.isLoading && (
-            <p className={styles.loading}>Archiv wird geladen…</p>
-          )}
-          {treeErrorMsg && (
-            <p className={styles.errorText}>{treeErrorMsg}</p>
-          )}
-          {treeQuery.data && (
-            <ArchiveTree
-              nodes={treeQuery.data}
-              selectedPath={selectedPath}
-              onSelectEvent={handleSelectEvent}
+    <ArchiveSplitView sidebar={(
+      <>
+        {treeQuery.isLoading && <p className={styles.loading}>Archiv wird geladen…</p>}
+        {treeErrorMsg && <p className={styles.errorText}>{treeErrorMsg}</p>}
+        {treeQuery.data && (
+          <ArchiveTree
+            nodes={treeQuery.data}
+            selectedPath={selectedPath}
+            onSelectEvent={handleSelectEvent}
+            onReload={handleReload}
+            isReloading={treeQuery.isFetching || eventQuery.isFetching}
+          />
+        )}
+      </>
+    )}>
+      {!selectedPath && <p className={styles.hint}>Veranstaltung im Baum auswählen.</p>}
+      {selectedPath && eventQuery.isLoading && !eventDetail && (
+        <p className={styles.loading}>Veranstaltung wird geladen…</p>
+      )}
+      {eventErrorMsg && <p className={styles.errorText}>{eventErrorMsg}</p>}
+      {eventDetail && (
+        <div className={styles.eventPanel}>
+          <div className={styles.renameSection}>
+            <RenameControls
+              key={eventDetail.path}
+              eventPath={eventDetail.path}
+              fileOrder={fileOrder}
+              onRenamed={handleRenamed}
               onReload={handleReload}
-              isReloading={treeQuery.isFetching || eventQuery.isFetching}
             />
-          )}
-        </>
-      )}>
-
-        {!selectedPath && (
-          <p className={styles.hint}>
-            Veranstaltung im Baum auswählen.
-          </p>
-        )}
-
-        {selectedPath && eventQuery.isLoading && !eventDetail && (
-          <p className={styles.loading}>Veranstaltung wird geladen…</p>
-        )}
-
-        {eventErrorMsg && (
-          <p className={styles.errorText}>{eventErrorMsg}</p>
-        )}
-
-        {eventDetail && (
-          <div className={styles.eventPanel}>
-            <div className={styles.renameSection}>
-              <RenameControls
-                key={eventDetail.path}
-                eventPath={eventDetail.path}
-                fileOrder={fileOrder}
-                onRenamed={handleRenamed}
-              />
-            </div>
-            <div className={styles.fileSection}>
-              <FileList
-                event={eventDetail}
-                sortMode={sortMode}
-                onSortChange={setSortMode}
-                onOrderChange={handleOrderChange}
-              />
-            </div>
           </div>
-        )}
-      </ArchiveSplitView>
-    </div>
+          <div className={styles.fileSection}>
+            <FileList
+              event={eventDetail}
+              sortMode={sortMode}
+              onSortChange={setSortMode}
+              onOrderChange={handleOrderChange}
+            />
+          </div>
+        </div>
+      )}
+    </ArchiveSplitView>
   );
 }

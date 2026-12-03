@@ -10,6 +10,7 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
 - Sequential rename: renumber files starting from a given number
 - Date-time rename: rename files using their `LastWriteTimeUtc`
 - Both rename modes check all targets before writing and ask for confirmation before permanently deleting DNG-only groups
+- The **Protokoll** view shows recorded renames and confirmed DNG deletions
 - Sort files by name or by date before renaming
 - Cookie-based authentication (single user, credentials via environment variables)
 - Write operations are serialized — concurrent rename attempts return `409 Conflict`
@@ -28,6 +29,7 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
          - "8080:8080"
        volumes:
          - /path/to/your/archive:/archive:rw
+         - rename-audit:/audit:rw
        environment:
          - AUTH_USERNAME=${AUTH_USERNAME:-fl-admin}
          - AUTH_PASSWORD=${AUTH_PASSWORD:?Set AUTH_PASSWORD to a non-empty password}
@@ -39,6 +41,9 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
          # Set to "json" for structured JSON log output (default: plain text).
          # - LOG_FORMAT=json
        restart: unless-stopped
+
+   volumes:
+     rename-audit:
    ```
 
 2. Replace `/path/to/your/archive` with the absolute path to your archive
@@ -64,6 +69,11 @@ a new strong password. The default username has changed from `admin` to
 username. Existing authentication cookies are not automatically revoked by a
 credential change.
 
+When upgrading an existing deployment, add the `rename-audit:/audit:rw`
+mount and top-level volume shown above before replacing the container. For
+`docker run`, use `--mount type=volume,source=ligarchivar-audit,target=/audit`.
+Without a persistent mount, the history is lost when the container is replaced.
+
 ---
 
 ## Environment variables
@@ -73,6 +83,7 @@ credential change.
 | `AUTH_USERNAME` | `fl-admin` | Login username                                          |
 | `AUTH_PASSWORD` | *required* | Login password                                          |
 | `ARCHIVE_ROOT`  | `/archive` | Absolute path inside the container to the archive root  |
+| `AUDIT_DIRECTORY` | `/audit` (Docker) | Writable local directory for the SQLite audit log, outside the archive and web root |
 | `PUID`          | (unset)    | UID of the user that owns the archive files on the host |
 | `PGID`          | (unset)    | GID of the user that owns the archive files on the host |
 
@@ -82,6 +93,40 @@ Setting `PUID`/`PGID` causes the container process to run as that user via
 
 The API refuses to start if `AUTH_PASSWORD` is missing, empty, or whitespace.
 Compose also rejects an unset or empty password before starting the container.
+
+## Rename history
+
+Open **Protokoll** in the header after signing in. All signed-in users can browse
+the archive-wide history and open a recorded operation at
+`/protokoll/<operation-id>`. An operation is listed once its first entry has been
+saved. The log records each changed file (including companions and confirmed
+DNG deletions), the account, UTC time, mode and archive-relative paths. Previews
+and unchanged files are not recorded.
+
+The database, `rename-audit.sqlite`, is separate from application logs and is
+never pruned automatically. Give only the service user write access to its
+directory; SQLite needs to create journal files there as well as write the
+database. With `PUID`/`PGID`, the entrypoint assigns an empty, root-owned
+`/audit` directory with mode `0700` to those IDs. If you change IDs after
+the database has been created, update the directory and database ownership
+before restarting. For a bind mount, you can provision the host directory
+explicitly (for example with
+`sudo install -d -m 0700 -o 1000 -g 1000 /path/to/audit`) and use
+`/path/to/audit:/audit:rw` in place of the named volume.
+Keep the audit directory on a local disk. For backups, use SQLite's `.backup`
+command with the appropriate filesystem access, or stop LigArchivar and copy
+the audit volume. Retain the volume through container replacements and do not
+remove it with `docker compose down -v`. Outside Docker the default location
+is `LigArchivar/audit` under the service user's local application data.
+
+If the database is not writable before a rename, LigArchivar changes no files.
+If an audit write fails later, file processing continues unless a file operation
+itself fails. The response includes the number of renames and deletions that
+actually happened, the number of missing audit entries and the operation ID;
+the application log records each unsaved change if available. A crash between a
+file change and its audit commit can leave an entry missing from both logs.
+LigArchivar does not reconstruct missing entries. If no entry was saved for
+an operation, looking it up by ID returns no result.
 
 ---
 
@@ -167,8 +212,9 @@ FL.LigArchivar/
 
 - **Single container**: the frontend is built to static files and served by the
   ASP.NET backend via `UseStaticFiles` + `MapFallbackToFile("index.html")`.
-- **No database**: the archive directory on the volume is the source of truth.
-  The tree is loaded from disk on every request (fast for local/NFS mounts).
+- **Archive and audit storage**: the archive directory remains the source of
+  truth for files. The tree is loaded from disk on every request. SQLite stores
+  only rename history on a separate local volume.
 - **Authentication**: persistent `HttpOnly` + `SameSite=Strict` authentication cookie.
   Deploy behind a TLS-terminating reverse proxy (Caddy, nginx, Traefik) in production.
 - **Write locking**: `SemaphoreSlim(1,1)` in `ArchiveService` serializes rename
@@ -188,10 +234,13 @@ FL.LigArchivar/
 | GET    | `/api/events?path=...`                    | Event details + file list        |
 | POST   | `/api/events/rename?path=...`             | Sequential rename                |
 | POST   | `/api/events/rename-by-datetime?path=...` | Date-time rename                 |
+| GET    | `/api/audit?before=...&limit=...`          | Audit operations, newest first; omit `before` for the first page, then use `nextBefore` |
+| GET    | `/api/audit/<operation-id>`               | Recorded file changes for a single operation |
 | GET    | `/health`                                 | Health check (for Docker/probes) |
 
-Both rename endpoints return `200 OK` with updated event details when the
-operation completes. If a checked plan includes permanent deletions, they
+Both rename endpoints return `200 OK` with updated event details and a `rename`
+summary (`operationId`, `renamed`, `deleted`, `missingAuditEntries`) when the
+operation completes. A no-op has no operation ID. If a checked plan includes permanent deletions, they
 instead return `202 Accepted` with `filesToDelete` (exact filenames) and an
 opaque `confirmationToken`, without changing files. To proceed, repeat the
 same request after the user confirms and include `confirmationToken` in the
@@ -200,7 +249,8 @@ JSON body. Sequential rename also requires the original `startNumber` and
 is not executed with an old token: review any newly returned `202` preview before
 retrying. Tokens are invalidated by a server restart.
 
-Preflight conflicts return `422`. An I/O failure during execution returns `500`;
-earlier operations may already have changed files, so reload the event before
-retrying. Preflight is not a filesystem transaction or a lock against external
-archive writers.
+Preflight conflicts return `422`; an unwritable audit store returns `503`
+before any file changes. An execution or audit write failure during the
+operation returns `500` with a message and `rename` summary. Earlier steps
+may already have changed files, so reload the event before retrying. Preflight
+is not a filesystem transaction or a lock against external archive writers.

@@ -46,6 +46,7 @@ builder.Services.AddAuthorization();
 
 // Real filesystem — singleton is safe; it carries no state.
 builder.Services.AddSingleton<IFileSystem, FileSystem>();
+builder.Services.AddSingleton<RenameAuditStore>();
 builder.Services.AddSingleton<ArchiveService>();
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────

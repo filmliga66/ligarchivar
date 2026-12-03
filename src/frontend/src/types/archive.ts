@@ -26,6 +26,14 @@ export interface EventDetailDto {
   isValid: boolean;
   isInPictures: boolean;
   files: FileGroupDto[];
+  rename?: RenameSummaryDto;
+}
+
+export interface RenameSummaryDto {
+  operationId: string | null;
+  renamed: number;
+  deleted: number;
+  missingAuditEntries: number;
 }
 
 export interface RenameRequestDto {

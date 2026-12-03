@@ -29,6 +29,15 @@ if [ -n "$PUID" ] || [ -n "$PGID" ]; then
 
   USER_ENTRY=$(getent passwd "${TARGET_UID}")
   if [ -n "$USER_ENTRY" ]; then
+    # A fresh default audit volume inherits the image's private, root-owned directory.
+    # Leave existing history and pre-provisioned directories under their current ownership.
+    if [ "${AUDIT_DIRECTORY:-}" = /audit ] &&
+       [ "$(stat -c '%u:%g:%a' /audit 2>/dev/null)" = '0:0:700' ] &&
+       [ -z "$(ls -A /audit)" ]; then
+      chown "${TARGET_UID}:${TARGET_GID}" /audit ||
+        echo "Could not set the owner of the audit directory." >&2
+    fi
+
     USER_NAME=$(echo "$USER_ENTRY" | cut -d: -f1)
     exec gosu "${USER_NAME}" dotnet FL.LigArchivar.Api.dll "$@"
   fi
