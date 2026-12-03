@@ -66,7 +66,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
 
         // Only load the requested year. Reuse the tree's club and event naming rules.
         var directory = fileSystem.DirectoryInfo.New(fileSystem.Path.Combine(_archiveRoot, asset, year));
-        if (!directory.Exists || !YearDirectory.TryCreate(directory, null, out var item))
+        if (!directory.Exists || !YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
             return (null, 0);
 
         var events = new List<OverviewEvent>();

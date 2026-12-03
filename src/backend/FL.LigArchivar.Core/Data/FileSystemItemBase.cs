@@ -14,6 +14,17 @@ public abstract class FileSystemItemBase : IFileSystemItem, IFileSystemItemWithC
         IFileSystemItem? parent,
         bool isValid,
         TryCreateFileSystemItem? tryCreateChild = null)
+        : this(directory, name, parent, isValid, tryCreateChild, CancellationToken.None)
+    {
+    }
+
+    protected FileSystemItemBase(
+        IDirectoryInfo directory,
+        string name,
+        IFileSystemItem? parent,
+        bool isValid,
+        TryCreateFileSystemItem? tryCreateChild,
+        CancellationToken cancellationToken)
     {
         Directory = directory;
         Name = name;
@@ -22,7 +33,7 @@ public abstract class FileSystemItemBase : IFileSystemItem, IFileSystemItemWithC
 
         if (tryCreateChild != null)
         {
-            Children = directory.GetChildrenFileSystemItems(this, tryCreateChild);
+            Children = directory.GetChildrenFileSystemItems(this, tryCreateChild, cancellationToken);
         }
         else
         {

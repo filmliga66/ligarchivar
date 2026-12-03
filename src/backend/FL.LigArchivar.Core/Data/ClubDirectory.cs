@@ -25,12 +25,16 @@ public class ClubDirectory : FileSystemItemBase
         "W-Feuerwehr",
         "Z-Kegler");
 
-    private ClubDirectory(IDirectoryInfo clubDirectory, IFileSystemItem? parent)
-        : base(clubDirectory, clubDirectory.Name, parent, true, EventDirectory.TryCreate)
+    private ClubDirectory(IDirectoryInfo clubDirectory, IFileSystemItem? parent, CancellationToken cancellationToken)
+        : base(clubDirectory, clubDirectory.Name, parent, true, EventDirectory.TryCreate, cancellationToken)
     {
     }
 
-    public static bool TryCreate(IDirectoryInfo clubDirectory, IFileSystemItem? parent, out IFileSystemItem directory)
+    public static bool TryCreate(IDirectoryInfo clubDirectory, IFileSystemItem? parent, out IFileSystemItem directory) =>
+        TryCreate(clubDirectory, parent, out directory, CancellationToken.None);
+
+    internal static bool TryCreate(IDirectoryInfo clubDirectory, IFileSystemItem? parent, out IFileSystemItem directory,
+        CancellationToken cancellationToken)
     {
         directory = null!;
 
@@ -42,7 +46,7 @@ public class ClubDirectory : FileSystemItemBase
         if (AllowedNames.All(item => item != name))
             return false;
 
-        directory = new ClubDirectory(clubDirectory, parent);
+        directory = new ClubDirectory(clubDirectory, parent, cancellationToken);
         return true;
     }
 }
