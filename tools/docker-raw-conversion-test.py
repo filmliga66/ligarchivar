@@ -3,6 +3,7 @@
 
 import json
 import runpy
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,7 @@ def api(container, method, endpoint, payload=None):
 
 
 def start(archive_volume, audit_volume, exclusive, damage=None):
-    converter = ["-e", "DNGLAB_PATH=/tmp/test-dnglab"] if damage else []
+    converter = ["-e", "DNGLAB_PATH=/tmp/test-dnglab"] if damage in ("truncated", "pixels") else []
     container = docker("run", "--detach",
                        "--mount", f"type=volume,source={archive_volume},target=/archive",
                        "--mount", f"type=volume,source={audit_volume},target=/audit",
@@ -49,7 +50,7 @@ def start(archive_volume, audit_volume, exclusive, damage=None):
     try:
         in_container(container, "curl", "-fsS", "--max-time", "2", "--retry", "25",
                      "--retry-connrefused", "--retry-max-time", "25", local_url + "/health")
-        if damage:
+        if converter:
             install_damaging_converter(container, damage)
         api(container, "POST", "/api/auth/login", account)
         return container
@@ -88,6 +89,24 @@ fi
            'cat >/tmp/test-dnglab; chmod 755 /tmp/test-dnglab', input=wrapper)
 
 
+def fail_removal_intent_write(container):
+    database = "/audit/rename-audit.sqlite"
+    in_container(container, "install", "-d", "-m", "0755", "-o", uid, "-g", uid, directory)
+    in_container(container, "touch", f"{directory}/seed.jpg")
+    api(container, "POST", "/api/events/rename?" + urlencode({"path": event}), {"startNumber": 1})
+    with tempfile.TemporaryDirectory(prefix="ligarchivar-audit-fault-") as work:
+        local_database = Path(work) / "audit.sqlite"
+        local_database.write_bytes(in_container(container, "cat", database))
+        with sqlite3.connect(local_database) as connection:
+            connection.execute("""
+                CREATE TRIGGER reject_removal BEFORE INSERT ON audit_entries
+                WHEN NEW.action = 'raw-removal-pending'
+                BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END
+                """)
+        # This is a disposable volume, with no active archive writes or pooled connection.
+        docker("exec", "-i", container, "sh", "-ec", 'cat > "$1"', "sh", database, input=local_database.read_bytes())
+
+
 def convert(container, source, expected_removal, damage=None):
     name = "IMG_bearbeitet.Cr2"
     original = f"{directory}/{name}"
@@ -95,27 +114,36 @@ def convert(container, source, expected_removal, damage=None):
     in_container(container, "install", "-d", "-m", "0755", "-o", uid, "-g", uid, directory)
     docker("exec", "-i", "--user", f"{uid}:{uid}", container,
            "sh", "-ec", 'cat > "$1"; touch -m -t 202204030605.07 "$1"', "sh", original, input=source.read_bytes())
+    unreadable = f"{directory}/zz-unreadable.CR2"
+    check_independent_failure = expected_removal and damage is None
+    if check_independent_failure:
+        in_container(container, "install", "-m", "000", "/dev/null", unreadable)
     confirmed_time = in_container(container, "stat", "-c", "%y", original)
     arguments = "?" + urlencode({"path": event})
     preview = api(container, "GET", "/api/events/raw/preview" + arguments)
-    require(preview["candidates"] == [{
+    require(preview["candidates"][0] == {
         "sourceName": name, "targetName": "IMG_bearbeitet.dng", "exclusionReason": None,
         "removeOriginal": expected_removal,
-    }], f"Unexpected preview: {preview}")
+    }, f"Unexpected preview: {preview}")
+    if check_independent_failure:
+        require(len(preview["candidates"]) == 2 and "nicht lesbar" in preview["candidates"][1]["exclusionReason"],
+                f"The unreadable source was not excluded independently: {preview}")
     job = api(container, "POST", "/api/events/raw" + arguments, {"confirmationToken": preview["confirmationToken"]})
     for _ in range(60):
         job = api(container, "GET", "/api/events/raw" + arguments)
         if job["state"] != "running":
             break
         time.sleep(0.25)
-    require(job["state"] == "completed", f"Unexpected job result: {job}")
+    expected_state = "interrupted" if damage == "audit-failure" else "completed"
+    require(job["state"] == expected_state, f"Unexpected job result: {job}")
     result = job["files"][0]
-    require(result["state"] == ("failed" if damage else "created"), f"Unexpected conversion result: {result}")
+    file_state = "failed" if damage in ("truncated", "pixels") else "created"
+    require(result["state"] == file_state, f"Unexpected conversion result: {result}")
     if damage == "pixels":
         require("Bildwerte" in result["reason"], f"Expected a sample mismatch: {result}")
     require(result["sourceStatus"] == ("removed" if expected_removal and not damage else "retained"),
             f"Unexpected source state: {result}")
-    if damage:
+    if file_state == "failed":
         in_container(container, "sh", "-ec", 'test ! -e "$1"', "sh", target)
     else:
         require(in_container(container, "stat", "-c", "%y", target) == confirmed_time, "DNG timestamp differs")
@@ -125,6 +153,10 @@ def convert(container, source, expected_removal, damage=None):
         expected = fixtures["digest"](source)
         actual = in_container(container, "sha256sum", original).decode().split()[0]
         require(actual == expected, "Original was changed")
+    if check_independent_failure:
+        require(job["files"][1]["state"] == "skipped", f"The unreadable source was not skipped: {job}")
+        in_container(container, "test", "-f", unreadable)
+        in_container(container, "rm", unreadable)
     return job["id"]
 
 
@@ -148,20 +180,40 @@ def verify_rename_protection(container):
 def test_installation(source, exclusive, damage=None):
     archive_volume = docker("volume", "create").decode().strip()
     audit_volume = docker("volume", "create").decode().strip()
+    empty_audit_volume = None
     container = None
     try:
         container = start(archive_volume, audit_volume, exclusive, damage)
+        if damage == "audit-failure":
+            fail_removal_intent_write(container)
         job_id = convert(container, source, expected_removal=exclusive, damage=damage)
         docker("rm", "-f", container)
         container = None
         container = start(archive_volume, audit_volume, exclusive)
         recovered = api(container, "GET", "/api/events/raw?" + urlencode({"path": event, "id": job_id}))
-        require(recovered["state"] == "completed" and recovered["id"] == job_id, "Result did not survive restart")
+        expected_state = "interrupted" if damage == "audit-failure" else "completed"
+        require(recovered["state"] == expected_state and recovered["id"] == job_id, "Result did not survive restart")
         audit = api(container, "GET", f"/api/audit/{job_id}")
-        expected = "raw-failed" if damage else ("raw-removed" if exclusive else "raw-retained")
-        require([entry["action"] for entry in audit][-1] == expected, "Wrong durable source status")
+        if damage == "audit-failure":
+            expected = "raw-interrupted"
+            require(recovered["files"][0]["sourceStatus"] == "retained", "Recovery did not preserve the source")
+            in_container(container, "test", "-f", f"{directory}/IMG_bearbeitet.Cr2")
+        else:
+            expected = "raw-failed" if damage else ("raw-removed" if exclusive else "raw-retained")
+        original_entries = [entry["action"] for entry in audit if entry["sourcePath"].endswith("/IMG_bearbeitet.Cr2")]
+        require(original_entries[-1] == expected, "Wrong durable source status")
         if exclusive and not damage:
             verify_rename_protection(container)
+            renamed = f"{directory}/A_2022-01-02_001_bearbeitet.dng"
+            copied = f"{directory}/Restore.dng"
+            in_container(container, "cp", "--no-preserve=all", renamed, copied)
+            docker("rm", "-f", container)
+            container = None
+            empty_audit_volume = docker("volume", "create").decode().strip()
+            container = start(archive_volume, empty_audit_volume, exclusive)
+            rename = api(container, "POST", "/api/events/rename?" + urlencode({"path": event}), {"startNumber": 1})
+            require(rename["rename"]["deleted"] == 0, "Restored DNG was eligible for deletion without the old database")
+            in_container(container, "test", "-f", copied)
     except Exception:
         if container:
             subprocess.run(["docker", "logs", container], check=False)
@@ -170,6 +222,8 @@ def test_installation(source, exclusive, damage=None):
         if container:
             docker("rm", "-f", container)
         docker("volume", "rm", audit_volume, archive_volume)
+        if empty_audit_volume:
+            docker("volume", "rm", empty_audit_volume)
 
 
 with tempfile.TemporaryDirectory(prefix="ligarchivar-raw-fixture-") as work:
@@ -179,6 +233,6 @@ with tempfile.TemporaryDirectory(prefix="ligarchivar-raw-fixture-") as work:
         test_installation(original, exclusive)
         print(f'{reference["name"]}: container conversion and audit verified', flush=True)
         if exclusive:
-            for damage in ("truncated", "pixels"):
+            for damage in ("truncated", "pixels", "audit-failure"):
                 test_installation(original, exclusive, damage=damage)
                 print(f'{reference["name"]}: source retained for {damage} DNG data', flush=True)

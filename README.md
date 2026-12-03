@@ -183,10 +183,11 @@ reported on restart without retrying it. Leftover private `.ligarchivar-raw-*`
 directories after a crash can contain temporary copies; inspect them with the
 service stopped and keep the original and the audit history when reconciling.
 
-Generated DNGs carry a filesystem marker and a record in the local audit
-database, so they remain protected from DNG-only deletion after an archive
-rename. Back up the audit volume alongside the archive and keep extended
-attributes when copying or restoring the archive.
+Generated DNGs carry a marker in the file itself and a record in the local
+audit database. The marker survives ordinary file copies and renames without
+extended attributes. LigArchivar blocks a rename that would delete a DNG
+whose provenance cannot be checked. Back up the audit volume alongside the
+archive, particularly if external software may rewrite DNGs.
 
 ---
 

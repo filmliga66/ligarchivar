@@ -136,32 +136,78 @@ public sealed class RawConversionTests : IDisposable
     }
 
     [Fact]
-    public async Task RecoveryNeverRetriesRemovalEvenWhenAFileOccupiesTheTarget()
+    public async Task RenameReportsUncheckableDngProvenanceBeforeChangingFiles()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var directory = CreateEvent();
+        var ordinary = Path.Combine(directory, "camera.jpg");
+        var linked = Path.Combine(directory, "link.DNG");
+        var outside = Path.Combine(_root.FullName, "outside.dng");
+        File.WriteAllText(ordinary, "image");
+        File.WriteAllText(outside, "outside");
+        File.CreateSymbolicLink(linked, outside);
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        using var response = await client.PostAsJsonAsync("/api/events/rename?path=" + EventPath, new { startNumber = 1 });
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("Herkunft").And.Contain("link.DNG");
+        File.Exists(linked).Should().BeTrue();
+        File.Exists(ordinary).Should().BeTrue();
+        File.ReadAllText(outside).Should().Be("outside");
+    }
+
+    [Theory]
+    [InlineData(false, "retained")]
+    [InlineData(true, "unknown")]
+    public async Task RecoveryDoesNotDeleteOrMistakeAReplacementForTheOriginal(bool replace, string expectedStatus)
     {
         if (!OperatingSystem.IsLinux())
             return;
         var directory = CreateEvent();
         var source = Path.Combine(directory, "capture.CR2");
         File.WriteAllText(source, "original");
-        File.WriteAllText(Path.Combine(directory, "capture.dng"), "unrelated");
         var audit = Path.Combine(_root.FullName, "audit");
         var id = Guid.NewGuid();
-        await using (var beforeCrash = CreateFactory(auditDirectory: audit))
+        await using (var beforeCrash = CreateFactory(converter: Path.Combine(_root.FullName, "missing-dnglab"), auditDirectory: audit))
         {
+            using var beforeClient = await beforeCrash.CreateAuthenticatedClientAsync();
+            var preview = (await beforeClient.GetFromJsonAsync<RawConversionPreviewDto>(PreviewUrl))!;
+            var captured = await CaptureSourceAsync(beforeClient, preview);
             var store = beforeCrash.Services.GetRequiredService<RawConversionStore>();
-            store.Initialize();
             store.Start(new RawConversionJobDto(id, EventPath, "0.8.0", "running", [
-                new RawConversionFileDto("capture.CR2", "capture.dng", "created", "removing", VerifiedSha256: "wrong"),
+                captured with { State = "created", SourceStatus = "removing", VerifiedSha256 = "wrong" },
             ]), "test-user");
+        }
+        File.WriteAllText(Path.Combine(directory, "capture.dng"), "unrelated");
+        if (replace)
+        {
+            File.Move(source, Path.Combine(directory, "original.CR2"));
+            File.WriteAllText(source, "original");
         }
 
         await using var next = CreateFactory(auditDirectory: audit);
         using var client = await next.CreateAuthenticatedClientAsync();
         var job = (await client.GetFromJsonAsync<RawConversionJobDto>(Url + $"&id={id}"))!;
         job.State.Should().Be("interrupted");
-        job.Files.Should().ContainSingle().Which.SourceStatus.Should().Be("retained");
+        job.Files.Should().ContainSingle().Which.SourceStatus.Should().Be(expectedStatus);
         File.ReadAllText(source).Should().Be("original");
         File.ReadAllText(Path.Combine(directory, "capture.dng")).Should().Be("unrelated");
+    }
+
+    private static async Task<RawConversionFileDto> CaptureSourceAsync(HttpClient client, RawConversionPreviewDto preview)
+    {
+        using var started = await StartAsync(client, preview);
+        started.EnsureSuccessStatusCode();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var state = (await client.GetFromJsonAsync<RawConversionJobDto>(Url, timeout.Token))!;
+            if (state.State != "running")
+                return state.Files.Single();
+            await Task.Delay(25, timeout.Token);
+        }
     }
 
     private string CreateEvent() => Directory.CreateDirectory(Path.Combine(_root.FullName, EventPath)).FullName;

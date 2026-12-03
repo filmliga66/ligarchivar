@@ -146,6 +146,11 @@ public sealed class ArchiveService : IDisposable
             _logger.LogWarning("Rename preflight failed for '{Path}': {Message}", path, ex.Message);
             return new RenameFailure(StatusCodes.Status422UnprocessableEntity, ex.Message);
         }
+        catch (RawProvenanceUnavailable ex)
+        {
+            _logger.LogWarning(ex, "DNG provenance checks failed before rename for '{Path}'.", path);
+            return new RenameFailure(StatusCodes.Status503ServiceUnavailable, ex.Message);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogError(ex, "Could not prepare rename for '{Path}'.", path);

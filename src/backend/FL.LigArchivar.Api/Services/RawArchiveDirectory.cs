@@ -120,26 +120,6 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
         CanRemoveOriginal && source.IsRegular && source.Owner == geteuid()
         && (source.Mode & 0x12) == 0 && source.Links == 1 && source.Mount == Identity.Mount;
 
-    private const string ProtectionAttribute = "user.ligarchivar.raw-replacement";
-
-    public static bool IsMarked(FileStream file)
-    {
-        var result = fgetxattr(file.SafeFileHandle.DangerousGetHandle().ToInt32(), ProtectionAttribute, 0, 0);
-        if (result >= 0)
-            return true;
-        if (Marshal.GetLastPInvokeError() == 61) // ENODATA
-            return false;
-        throw Failure("Der Herkunftsmarker konnte nicht gelesen werden.");
-    }
-
-    public static void Mark(FileStream file)
-    {
-        byte[] version = [1];
-        if (fsetxattr(file.SafeFileHandle.DangerousGetHandle().ToInt32(), ProtectionAttribute,
-                version, (nuint)version.Length, 0) != 0)
-            throw Failure("Das DNG konnte nicht dauerhaft als Ersatzdatei markiert werden.");
-    }
-
     public static void SetModifiedTime(FileStream file, RawFileIdentity source)
     {
         Timespec[] times = [new(0, 0x3ffffffe), new(source.ModifiedSeconds, source.ModifiedNanoseconds)]; // UTIME_OMIT
@@ -257,12 +237,6 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
     [DllImport("libc")]
     private static extern uint geteuid();
 
-    [DllImport("libc", SetLastError = true)]
-    private static extern nint fgetxattr(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, nint value, nuint size);
-
-    [DllImport("libc", SetLastError = true)]
-    private static extern int fsetxattr(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte[] value,
-        nuint size, int flags);
 }
 
 internal sealed record RawFileIdentity(ulong Mount, uint DeviceMajor, uint DeviceMinor, ulong Inode,

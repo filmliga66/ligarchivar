@@ -179,7 +179,10 @@ public class RenameAuditTests
         var fs = new InterruptedFileSystem();
         AddFiles(fs);
         await using var factory = new ArchiveApiFactory(fs);
-        using var client = await factory.CreateAuthenticatedClientAsync();
+        await using var production = factory.WithWebHostBuilder(builder => builder.UseEnvironment("Production"));
+        using var client = production.CreateClient();
+        using var login = await client.PostAsJsonAsync("/api/auth/login", new { username = "test-user", password = "test-password" });
+        login.EnsureSuccessStatusCode();
 
         // TestServer propagates an unhandled request exception to the in-process client.
         await Assert.ThrowsAsync<SimulatedInterruptionException>(async () =>

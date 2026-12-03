@@ -22,6 +22,7 @@ public sealed class DngLabConverter(IConfiguration configuration, ILogger<DngLab
     public async Task VerifyConversionAsync(string source, string target, CancellationToken token)
     {
         await RunTextAsync(["convert", "-c", "lossless", "--embed-raw", "false", source, target], token);
+        RawReplacementMarker.Append(target);
         try
         {
             var sourceInfo = await ReadMetadataAsync(source, token);

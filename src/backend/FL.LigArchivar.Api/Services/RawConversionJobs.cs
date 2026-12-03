@@ -49,7 +49,8 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
 
             var job = new RawConversionJobDto(id, path, DngLabConverter.Version, "running",
                 plan.Files.Select(file => new RawConversionFileDto(file.Candidate.SourceName, file.Candidate.TargetName,
-                    "pending", "retained", file.Candidate.ExclusionReason)).ToArray());
+                    "pending", file.Snapshot is null ? "unknown" : "retained", file.Candidate.ExclusionReason,
+                    SourceFileId: file.Snapshot?.Identity.FileId, SourceSha256: file.Snapshot?.Sha256)).ToArray());
             lock (_gate)
             {
                 if (!_accepting)
@@ -167,13 +168,22 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
         var candidates = new List<PreparedFile>(entries.Length);
         foreach (var entry in entries)
         {
-            var identity = directory.Find(entry.SourceName);
+            RawFileIdentity? identity = null;
             var reason = entry.ExclusionReason;
             RawFileSnapshot? snapshot = null;
-            if (identity is not { IsRegular: true })
-                reason ??= "Die Quelle ist keine reguläre Datei.";
-            else if (reason is null)
-                snapshot = await directory.SnapshotAsync(entry.SourceName, token);
+            try
+            {
+                identity = directory.Find(entry.SourceName);
+                if (identity is not { IsRegular: true })
+                    reason ??= "Die Quelle ist keine reguläre Datei.";
+                else if (reason is null)
+                    snapshot = await directory.SnapshotAsync(entry.SourceName, token);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not read RAW candidate {Name} in {Event}.", entry.SourceName, path);
+                reason ??= "Die Quelle ist nicht lesbar oder hat sich während der Prüfung geändert.";
+            }
             candidates.Add(new PreparedFile(new RawConversionCandidateDto(entry.SourceName, entry.TargetName, reason,
                 snapshot is not null && directory.CanRemove(snapshot.Identity)), identity, snapshot));
         }
@@ -259,7 +269,6 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 if (verified.Identity != identity)
                     throw new IOException("Das geprüfte DNG wurde vor dem Speichern ausgetauscht.");
                 RawArchiveDirectory.SetModifiedTime(target, file.Snapshot!.Identity);
-                RawArchiveDirectory.Mark(target);
                 RawArchiveDirectory.SyncFile(target);
             }
             if (await directory.SnapshotAsync(result.SourceName, token) != file.Snapshot)
@@ -393,27 +402,35 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 {
                     var file = job.Files[index];
                     if (file.State is not ("pending" or "verified") && !(file.State == "created"
-                        && file.SourceStatus is "retained" or "removing"))
+                        && (file.SourceStatus == "removing" || file.SourceStatus == "retained" && file.Reason is null)))
                         continue;
                     var sourceStatus = "unknown";
                     var state = "interrupted";
-                    try
+                    if (directory is not null)
                     {
-                        if (directory is not null)
+                        try
                         {
-                            sourceStatus = directory.Find(file.SourceName) is { IsRegular: true } ? "retained" : "unknown";
+                            if (SourceMatches(directory, file))
+                                sourceStatus = "retained";
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            logger.LogWarning(ex, "Could not reconcile RAW source {File} for {Id}.", file.SourceName, job.Id);
+                        }
+                        try
+                        {
                             if (file.VerifiedSha256 is not null && directory.Find(file.TargetName) is { IsRegular: true })
                             {
                                 using var output = directory.OpenRegularFile(file.TargetName, out _);
-                                if (RawArchiveDirectory.IsMarked(output)
+                                if (RawReplacementMarker.IsPresent(output)
                                     && Convert.ToHexString(SHA256.HashData(output)) == file.VerifiedSha256)
                                     state = "created";
                             }
                         }
-                    }
-                    catch (IOException ex)
-                    {
-                        logger.LogWarning(ex, "Could not reconcile {File} for RAW conversion {Id}.", file.SourceName, job.Id);
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            logger.LogWarning(ex, "Could not reconcile DNG target {File} for {Id}.", file.TargetName, job.Id);
+                        }
                     }
                     store.Record(job, account, index, file with { State = state, SourceStatus = sourceStatus,
                         Reason = "Der Lauf wurde durch einen Neustart unterbrochen. Es wurde keine Löschung erneut versucht.",
@@ -422,6 +439,16 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             }
             store.Finish(job.Id, "interrupted", "Der Lauf wurde durch einen Neustart unterbrochen.");
         }
+    }
+
+    private static bool SourceMatches(RawArchiveDirectory directory, RawConversionFileDto file)
+    {
+        if (file.SourceFileId is null || file.SourceSha256 is null)
+            return false;
+        using var source = directory.OpenRegularFile(file.SourceName, out var observed);
+        return file.SourceFileId == observed.FileId
+            && file.SourceSha256 == Convert.ToHexString(SHA256.HashData(source))
+            && observed == directory.Find(file.SourceName);
     }
 
     private sealed record PreparedFile(RawConversionCandidateDto Candidate, RawFileIdentity? Identity, RawFileSnapshot? Snapshot);

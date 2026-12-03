@@ -129,10 +129,9 @@ public sealed class RawConversionStore(RenameAuditStore audit)
         var protectedPaths = new HashSet<string>(StringComparer.Ordinal);
         if (!physicalFiles)
             return protectedPaths;
-        if (!OperatingSystem.IsLinux())
-            return connection is null ? protectedPaths : paths.ToHashSet(StringComparer.Ordinal);
-
-        using var directory = RawArchiveDirectory.Open(directoryPath, requestExclusive: false);
+        using var directory = OperatingSystem.IsLinux()
+            ? RawArchiveDirectory.Open(directoryPath, requestExclusive: false)
+            : null;
         using var command = connection?.CreateCommand();
         if (command is not null)
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM raw_protected WHERE file_id = $id OR sha256 = $hash)";
@@ -143,21 +142,28 @@ public sealed class RawConversionStore(RenameAuditStore audit)
             try
             {
                 var name = Path.GetFileName(path);
-                using var file = directory.OpenRegularFile(name, out var original);
-                var registered = RawArchiveDirectory.IsMarked(file);
+                RawFileIdentity? original = null;
+                if (directory is null && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Die DNG-Datei ist eine Verknüpfung.");
+                using var file = directory is null
+                    ? File.OpenRead(path)
+                    : directory.OpenRegularFile(name, out original);
+                var registered = RawReplacementMarker.IsPresent(file);
                 if (!registered && command is not null)
                 {
-                    identity!.Value = original.FileId;
+                    identity!.Value = (object?)original?.FileId ?? DBNull.Value;
                     hash!.Value = Convert.ToHexString(SHA256.HashData(file));
                     registered = (long)command.ExecuteScalar()! != 0;
                 }
-                if (registered || original != directory.Find(name))
+                if (directory is not null && original != directory.Find(name))
+                    throw new IOException("Die DNG-Datei hat sich während der Prüfung geändert.");
+                if (registered)
                     protectedPaths.Add(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // A missing or unreadable file cannot prove that it is safe to delete.
-                protectedPaths.Add(path);
+                throw new RawProvenanceUnavailable(
+                    $"Die Herkunft von '{Path.GetFileName(path)}' konnte nicht geprüft werden. Es wurde keine Datei geändert.", ex);
             }
         }
         return protectedPaths;
@@ -222,3 +228,5 @@ public sealed class RawConversionStore(RenameAuditStore audit)
         command.ExecuteNonQuery();
     }
 }
+
+internal sealed class RawProvenanceUnavailable(string message, Exception cause) : IOException(message, cause);
