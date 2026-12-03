@@ -181,8 +181,11 @@ public class RenameAuditTests
         await using var factory = new ArchiveApiFactory(fs);
         using var client = await factory.CreateAuthenticatedClientAsync();
 
-        using var response = await Rename(client, fileOrder: ["first", "second", "third"]);
-        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        // TestServer propagates an unhandled request exception to the in-process client.
+        await Assert.ThrowsAsync<SimulatedInterruptionException>(async () =>
+        {
+            using var response = await Rename(client, fileOrder: ["first", "second", "third"]);
+        });
 
         fs.File.Exists($"{DirectoryPath}/A_2018-05-01_002.jpg").Should().BeTrue();
         fs.File.Exists($"{DirectoryPath}/third.jpg").Should().BeTrue();

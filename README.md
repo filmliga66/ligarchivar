@@ -11,7 +11,8 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
 - Sequential rename: renumber files starting from a given number
 - Date-time rename: rename files using their `LastWriteTimeUtc`
 - Both rename modes check all targets before writing and ask for confirmation before permanently deleting DNG-only groups
-- The **Protokoll** view shows recorded renames and confirmed DNG deletions
+- Convert camera RAW files to checked DNGs from the event view
+- The **Protokoll** view shows renames, DNG deletions and RAW conversion results
 - Sort files by name or by date before renaming
 - Cookie-based authentication (single user, credentials via environment variables)
 - Write operations are serialized — concurrent rename attempts return `409 Conflict`
@@ -88,6 +89,9 @@ Without a persistent mount, the history is lost when the container is replaced.
 | `VIDEO_PROBE_MAX_CONCURRENCY` | `2` | Maximum number of simultaneous `ffprobe` processes across all video overviews per server |
 | `VIDEO_PROBE_TIMEOUT_SECONDS` | `30` | Maximum time each file can be probed once a process slot is available |
 | `FFPROBE_PATH` | `ffprobe` | Optional path to the `ffprobe` executable |
+| `RAW_EXCLUSIVE_ARCHIVE` | `false` | Allow confirmed RAW removal only with the exclusive local-archive setup described below |
+| `DNGLAB_PATH` | `dnglab` | Optional path to the pinned dnglab 0.8.0 executable |
+| `DNGLAB_TIMEOUT_SECONDS` | `90` | Timeout for each dnglab process |
 | `PUID`          | (unset)    | UID of the user that owns the archive files on the host |
 | `PGID`          | (unset)    | GID of the user that owns the archive files on the host |
 
@@ -131,6 +135,58 @@ the application log records each unsaved change if available. A crash between a
 file change and its audit commit can leave an entry missing from both logs.
 LigArchivar does not reconstruct missing entries. If no entry was saved for
 an operation, looking it up by ID returns no result.
+
+## Camera RAW to DNG
+
+Open an event, choose **RAW zu DNG**, and create a preview. The preview lists
+direct RAW files, their DNG names, collisions and whether each RAW can be
+removed after verification. A changed event requires a new preview. The job
+continues if you close the panel or browser. Reopen the event action to check
+progress or cancel between files. Final results and source status are also in
+**Protokoll**.
+
+The Docker image contains [dnglab 0.8.0](https://github.com/dnglab/dnglab/releases/tag/v0.8.0)
+on Linux amd64 and arm64. Outside Docker, install that version on `PATH` or set
+`DNGLAB_PATH`. The installer pins SHA-256 checksums, and the package includes its
+LGPL-2.1 copyright file. See the [converter decision](docs/adr/0001-kamera-raw-konverter.md)
+for the corresponding source and reproducible reference checks.
+
+Candidate extensions, in any case: `3FR`, `ARI`, `ARW`, `CR2`, `CR3`, `CRM`,
+`CRW`, `DCR`, `DCS`, `ERF`, `FFF`, `IIQ`, `KDC`, `MEF`, `MOS`, `MRW`, `NEF`,
+`NRW`, `ORF`, `ORI`, `PEF`, `QTK`, `RAF`, `RAW`, `RW2`, `RWL`, `SR2`, `SRF`,
+`SRW` and `X3F`. DNGs, companion files and nested directories are ignored.
+Candidate status does not imply support. LigArchivar currently publishes
+verified DNGs for **Canon EOS 350D full CR2** and **Canon EOS 40D sRAW
+(1944 × 1296)**. Other variants fail with a per-file reason and the RAW
+remains in place. The check compares all decoded samples, image layout, camera
+and capture time (when present). The new file keeps the RAW's filesystem
+modification time. DNGs do not embed the original or promise preservation of
+all proprietary camera metadata. Existing targets are never overwritten.
+
+### Optional RAW replacement on an exclusive local archive
+
+By default, conversion keeps the original. Set `RAW_EXCLUSIVE_ARCHIVE=true`
+only when one LigArchivar instance, running as a dedicated non-root `PUID`/`PGID`,
+is the sole writer to the archive and audit database. The storage and service
+UID must not be shared with another container, host process, importer, or
+network share that can write concurrently. The environment variable asserts
+this deployment condition; a bind mount alone cannot enforce it.
+
+LigArchivar also checks that the event is on a local `ext4`, `xfs` or `btrfs`
+mount; parent directories are not writable by group or others; and each RAW
+is a regular, singly linked, service-owned file with no group/other write
+permission. If any check fails, the RAW stays. **Konvertieren und RAW-Originale
+entfernen** confirms permanent removal for the eligible files. The app removes a
+source only after verification, durable publication and recording the DNG and
+removal intent in the audit database. An interrupted or uncertain removal is
+reported on restart without retrying it. Leftover private `.ligarchivar-raw-*`
+directories after a crash can contain temporary copies; inspect them with the
+service stopped and keep the original and the audit history when reconciling.
+
+Generated DNGs carry a filesystem marker and a record in the local audit
+database, so they remain protected from DNG-only deletion after an archive
+rename. Back up the audit volume alongside the archive and keep extended
+attributes when copying or restoring the archive.
 
 ---
 

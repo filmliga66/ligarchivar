@@ -20,6 +20,7 @@ public sealed class ArchiveService : IDisposable
     private readonly IFileSystem _fileSystem;
     private readonly ILogger<ArchiveService> _logger;
     private readonly RenameAuditStore _audit;
+    private readonly RawConversionStore _rawStore;
 
     // Write operations are serialized; if already locked, 409 is returned.
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -29,11 +30,12 @@ public sealed class ArchiveService : IDisposable
     // For large archives, consider caching with a stale-on-write invalidation strategy.
 
     public ArchiveService(IFileSystem fileSystem, ILogger<ArchiveService> logger, IConfiguration configuration,
-        RenameAuditStore audit)
+        RenameAuditStore audit, RawConversionStore rawStore)
     {
         _fileSystem = fileSystem;
         _logger = logger;
         _audit = audit;
+        _rawStore = rawStore;
         _archiveRoot = configuration["ARCHIVE_ROOT"] ?? "/archive";
     }
 
@@ -92,8 +94,8 @@ public sealed class ArchiveService : IDisposable
         if (!ValidatePath(path))
             return new RenameFailure(StatusCodes.Status400BadRequest, "Invalid path.");
 
-        if (!_writeLock.Wait(0))
-            return new RenameFailure(StatusCodes.Status409Conflict, "A rename operation is already in progress.");
+        if (!TryAcquireWrite())
+            return new RenameFailure(StatusCodes.Status409Conflict, "Eine Archivänderung läuft bereits.");
 
         try
         {
@@ -108,6 +110,13 @@ public sealed class ArchiveService : IDisposable
             var plan = startNumber is int number
                 ? eventDir.PlanRename(number, fileOrder)
                 : eventDir.PlanRenameByDateTime();
+            if (plan.HasDeletions)
+            {
+                var deletions = plan.Entries.Where(entry => entry.DestinationPath is null)
+                    .Select(entry => entry.SourcePath).ToArray();
+                plan = plan.PreserveFiles(_rawStore.ProtectedDeletions(eventDir.Directory.FullName, deletions,
+                    _fileSystem is FileSystem));
+            }
             var confirmed = false;
             if (plan.HasDeletions)
             {
@@ -143,9 +152,15 @@ public sealed class ArchiveService : IDisposable
             return new RenameFailure(StatusCodes.Status500InternalServerError,
                 $"Die Dateien für '{path}' konnten nicht geprüft werden. Es wurde nichts geändert.");
         }
+        catch (SqliteException ex)
+        {
+            _logger.LogError(ex, "Could not read RAW provenance before rename for '{Path}'.", path);
+            return new RenameFailure(StatusCodes.Status503ServiceUnavailable,
+                "Der DNG-Herkunftsspeicher ist nicht verfügbar. Es wurde keine Datei geändert.");
+        }
         finally
         {
-            _writeLock.Release();
+            ReleaseWrite();
         }
     }
 
@@ -235,6 +250,19 @@ public sealed class ArchiveService : IDisposable
 
     private string ToArchivePath(string path) =>
         _fileSystem.Path.GetRelativePath(_archiveRoot, path).Replace(_fileSystem.Path.DirectorySeparatorChar, '/');
+
+    internal (EventDirectory Directory, string Path)? GetRawEvent(string path)
+    {
+        if (!ValidatePath(path) || !Core.ArchiveRoot.TryCreate(_archiveRoot, _fileSystem, out var root)
+            || root!.GetChild(path) is not EventDirectory directory)
+            return null;
+        var canonical = ToArchivePath(directory.Directory.FullName);
+        return canonical == path ? (directory, canonical) : null;
+    }
+
+    internal bool TryAcquireWrite() => _writeLock.Wait(0);
+
+    internal void ReleaseWrite() => _writeLock.Release();
 
     private byte[] CreateConfirmationProof(string eventDirectory, int? startNumber, string[]? fileOrder, RenamePlan plan)
     {
