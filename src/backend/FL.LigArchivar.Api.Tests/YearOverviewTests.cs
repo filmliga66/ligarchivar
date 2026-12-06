@@ -178,11 +178,16 @@ public sealed class YearOverviewTests : IDisposable
         status.Detail.Should().Be(detail);
     }
 
-    [Fact]
-    public async Task FileAtTheYearPathReportsTheCauseInBothOverviews()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileBlockingTheYearPathReportsTheCauseInBothOverviews(bool fileAtYearPath)
     {
-        var photoPath = Path.Combine(_root.CreateSubdirectory("Digitalfoto").FullName, "2022");
-        var videoPath = Path.Combine(_root.CreateSubdirectory("Video").FullName, "2022");
+        var yearSegment = fileAtYearPath ? "2022" : "";
+        var photoPath = Path.Combine(_root.FullName, "Digitalfoto", yearSegment);
+        var videoPath = Path.Combine(_root.FullName, "Video", yearSegment);
+        Directory.CreateDirectory(Path.GetDirectoryName(photoPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(videoPath)!);
         File.WriteAllText(photoPath, "");
         File.WriteAllText(videoPath, "");
         await using var factory = CreateFactory();

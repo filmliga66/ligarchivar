@@ -65,22 +65,9 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
             return (null, 0);
 
         // Only load the requested year. Reuse the tree's club and event naming rules.
-        var path = fileSystem.Path.Combine(_archiveRoot, asset, year);
-        FileAttributes attributes;
-        try
-        {
-            attributes = fileSystem.File.GetAttributes(path);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return (null, 0);
-        }
-
-        if ((attributes & FileAttributes.Directory) == 0)
-            throw new IOException($"Der Archivpfad '{path}' ist kein Verzeichnis.");
-
-        var directory = fileSystem.DirectoryInfo.New(path);
-        if (!YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
+        var directory = fileSystem.DirectoryInfo.New(fileSystem.Path.Combine(_archiveRoot, asset, year));
+        if (!DirectoryExistsForScan(directory.FullName)
+            || !YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
             return (null, 0);
 
         var events = new List<OverviewEvent>();
@@ -113,6 +100,26 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
         cancellationToken.ThrowIfCancellationRequested();
         return (events.OrderBy(entry => entry.Club, NameOrder).ThenBy(entry => entry.Date)
             .ThenBy(entry => entry.Name, NameOrder).ToArray(), invalidEvents);
+    }
+
+    private bool DirectoryExistsForScan(string path)
+    {
+        for (string? candidate = path; candidate is not null; candidate = fileSystem.Path.GetDirectoryName(candidate))
+        {
+            try
+            {
+                var attributes = fileSystem.File.GetAttributes(candidate);
+                if ((attributes & FileAttributes.Directory) == 0)
+                    throw new IOException($"Der Archivpfad '{candidate}' ist kein Verzeichnis.");
+                return candidate == path;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // A file in a parent component can also appear as a missing path.
+            }
+        }
+
+        return false;
     }
 
     private sealed record OverviewEvent(string Club, DateOnly Date, string Name, string[] Files);
