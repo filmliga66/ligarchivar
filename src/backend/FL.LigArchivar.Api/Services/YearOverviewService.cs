@@ -76,9 +76,11 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
             return (null, 0);
         }
 
+        if ((attributes & FileAttributes.Directory) == 0)
+            throw new IOException($"Der Archivpfad '{path}' ist kein Verzeichnis.");
+
         var directory = fileSystem.DirectoryInfo.New(path);
-        if ((attributes & FileAttributes.Directory) == 0
-            || !YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
+        if (!YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
             return (null, 0);
 
         var events = new List<OverviewEvent>();

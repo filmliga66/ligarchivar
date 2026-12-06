@@ -179,6 +179,28 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task FileAtTheYearPathReportsTheCauseInBothOverviews()
+    {
+        var photoPath = Path.Combine(_root.CreateSubdirectory("Digitalfoto").FullName, "2022");
+        var videoPath = Path.Combine(_root.CreateSubdirectory("Video").FullName, "2022");
+        File.WriteAllText(photoPath, "");
+        File.WriteAllText(videoPath, "");
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        using var response = await client.GetAsync(PhotoUrl);
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        var error = await response.Content.ReadFromJsonAsync<OverviewError>();
+        error.Should().Be(new OverviewError("Die Fotoübersicht konnte nicht erstellt werden.",
+            $"Der Archivpfad '{photoPath}' ist kein Verzeichnis."));
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+        status.Message.Should().Be("Die Videoübersicht konnte nicht erstellt werden.");
+        status.Detail.Should().Be($"Der Archivpfad '{videoPath}' ist kein Verzeichnis.");
+    }
+
+    [Fact]
     public async Task FailedVideoJobIncludesTheProbeError()
     {
         CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Fest", "video.mp4");
