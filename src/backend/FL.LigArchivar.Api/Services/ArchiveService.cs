@@ -110,7 +110,8 @@ public sealed class ArchiveService : IDisposable
             var plan = startNumber is int number
                 ? eventDir.PlanRename(number, fileOrder)
                 : eventDir.PlanRenameByDateTime();
-            var protectedDngs = _rawStore.FindProtectedDngs(eventDir.Directory.FullName, plan, _fileSystem is FileSystem);
+            var protectedDngs = _rawStore.FindProtectedDngs(eventDir.Directory.FullName, plan,
+                _fileSystem is FileSystem, allowInitialization: confirmationToken is null);
             if (plan.HasDeletions)
                 plan = plan.PreserveFiles(protectedDngs);
             var confirmed = false;

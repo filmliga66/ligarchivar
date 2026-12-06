@@ -167,6 +167,30 @@ public sealed class RawConversionTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RenameCanConfirmOrdinaryDngDeletionWithoutAnyPreviousRawJob(bool hasRenameAudit)
+    {
+        var directory = CreateEvent();
+        var dng = Path.Combine(directory, "ordinary.dng");
+        File.WriteAllText(dng, "ordinary DNG");
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        if (hasRenameAudit)
+            factory.Services.GetRequiredService<RenameAuditStore>().CheckWritable();
+        var url = "/api/events/rename?path=" + EventPath;
+        using var previewResponse = await client.PostAsJsonAsync(url, new { startNumber = 1 });
+        previewResponse.EnsureSuccessStatusCode();
+        var preview = (await previewResponse.Content.ReadFromJsonAsync<RenamePreviewDto>())!;
+        preview.FilesToDelete.Should().Equal("ordinary.dng");
+        File.Exists(dng).Should().BeTrue();
+
+        using var confirmed = await client.PostAsJsonAsync(url, new { startNumber = 1, preview.ConfirmationToken });
+        confirmed.EnsureSuccessStatusCode();
+        File.Exists(dng).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RenameRejectsConfirmedDngDeletionAfterProvenanceIsLost(bool recreateRenameAudit)
     {
         var directory = CreateEvent();

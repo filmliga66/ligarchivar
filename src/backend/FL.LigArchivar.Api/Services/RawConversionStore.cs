@@ -129,7 +129,8 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
         return rows.Read() ? ReadJob(connection, rows) : null;
     }
 
-    internal HashSet<string> FindProtectedDngs(string directoryPath, RenamePlan plan, bool physicalFiles)
+    internal HashSet<string> FindProtectedDngs(string directoryPath, RenamePlan plan, bool physicalFiles,
+        bool allowInitialization)
     {
         var protectedPaths = new HashSet<string>(StringComparer.Ordinal);
         if (!physicalFiles)
@@ -169,9 +170,12 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
                 }
                 if (!registered && entry.DestinationPath is null && !checkedHistory)
                 {
-                    if (connection is null)
+                    if (connection is not null)
+                        CheckProvenanceHistory(connection);
+                    else if (allowInitialization)
+                        Initialize();
+                    else
                         throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
-                    CheckProvenanceHistory(connection);
                     checkedHistory = true;
                 }
                 if (directory is not null && original != directory.Find(name))
@@ -179,10 +183,12 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
                 if (registered)
                     protectedPaths.Add(path);
             }
-            catch (Exception ex) when (ex is (IOException or UnauthorizedAccessException) and not RawProvenanceUnavailable)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new RawProvenanceUnavailable(
-                    $"Die Herkunft von '{Path.GetFileName(path)}' konnte nicht geprüft werden. Es wurde keine Datei geändert.", ex);
+                var message = $"Die Herkunft von '{Path.GetFileName(path)}' konnte nicht geprüft werden. Es wurde keine Datei geändert.";
+                if (ex is RawProvenanceUnavailable)
+                    message += $" {ex.Message}";
+                throw new RawProvenanceUnavailable(message, ex);
             }
         }
         return protectedPaths;

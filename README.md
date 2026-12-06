@@ -214,6 +214,8 @@ LigArchivar blocks deletion of DNGs whose provenance cannot be checked. Before
 releasing an unmarked DNG for deletion or starting a RAW job, LigArchivar checks
 that the audit database recognizes the archive's protection records. An empty,
 unrelated or older audit volume does not substitute for the matching history.
+An archive with no protection records can initialize the store when previewing
+deletion of ordinary standalone DNGs, even if it has no camera RAWs.
 Back up the audit volume along with the archive, including the hidden provenance
 directories, and restore them together.
 
