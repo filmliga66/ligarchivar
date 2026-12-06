@@ -57,11 +57,11 @@ async function readApiError(response: Response): Promise<ApiErrorBody> {
   try {
     body = JSON.parse(text);
   } catch {
-    return { message: text };
+    body = text;
   }
 
   if (typeof body === 'string') {
-    return { message: body };
+    return response.status >= 500 ? {} : { message: body };
   }
   return body !== null && typeof body === 'object' ? body as ApiErrorBody : {};
 }

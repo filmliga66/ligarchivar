@@ -65,8 +65,20 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
             return (null, 0);
 
         // Only load the requested year. Reuse the tree's club and event naming rules.
-        var directory = fileSystem.DirectoryInfo.New(fileSystem.Path.Combine(_archiveRoot, asset, year));
-        if (!directory.Exists || !YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
+        var path = fileSystem.Path.Combine(_archiveRoot, asset, year);
+        FileAttributes attributes;
+        try
+        {
+            attributes = fileSystem.File.GetAttributes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, 0);
+        }
+
+        var directory = fileSystem.DirectoryInfo.New(path);
+        if ((attributes & FileAttributes.Directory) == 0
+            || !YearDirectory.TryCreate(directory, null, out var item, cancellationToken))
             return (null, 0);
 
         var events = new List<OverviewEvent>();

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type { TreeNodeDto } from '../../src/types/archive';
 import type { VideoOverviewStatus } from '../../src/types/yearOverview';
 
@@ -13,6 +13,11 @@ const tree: TreeNodeDto[] = ['Digitalfoto', 'Video', 'Ton'].map(name => ({
     }],
   }],
 }));
+
+async function openYearOverview(page: Page, medium: 'Digitalfoto' | 'Video') {
+  await page.getByText(medium, { exact: true }).click();
+  await page.getByRole('button', { name: `Jahresübersicht ${medium} 2022` }).click();
+}
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/auth/status', route => route.fulfill({ json: { authenticated: true } }));
@@ -88,8 +93,7 @@ test('video scans without a percentage, shows checked files, and cancels on acti
 
   await openVideo.click();
   await expect(page.getByRole('progressbar')).toBeVisible();
-  await page.getByText('Digitalfoto', { exact: true }).click();
-  await page.getByRole('button', { name: 'Jahresübersicht Digitalfoto 2022' }).click();
+  await openYearOverview(page, 'Digitalfoto');
   await expect(page.getByRole('heading', { name: 'Jahresübersicht Digitalfoto 2022' })).toBeVisible();
   await expect.poll(() => cancelled).toEqual(started);
   expect(started).toHaveLength(2);
@@ -107,8 +111,7 @@ test('the overview displays ASP.NET validation errors from the video start reque
   }));
   await page.route(`${api}/video/*`, route => route.fulfill({ status: 204 }));
 
-  await page.getByText('Video', { exact: true }).click();
-  await page.getByRole('button', { name: 'Jahresübersicht Video 2022' }).click();
+  await openYearOverview(page, 'Video');
   await expect(page.getByRole('alert')).toContainText(`$.jobId: ${reason}`);
 });
 
@@ -122,8 +125,7 @@ test('the overview displays diagnostics from a failed video job', async ({ page 
     json: { state: 'failed', message, detail } satisfies VideoOverviewStatus,
   }));
 
-  await page.getByText('Video', { exact: true }).click();
-  await page.getByRole('button', { name: 'Jahresübersicht Video 2022' }).click();
+  await openYearOverview(page, 'Video');
   await expect(page.getByRole('alert')).toContainText(message);
   await expect(page.getByRole('alert')).toContainText(detail);
 });
@@ -135,11 +137,22 @@ test('the overview displays the backend message and detail from a photo scan fai
     status: 500, json: { message, detail },
   }));
 
-  await page.getByText('Digitalfoto', { exact: true }).click();
-  await page.getByRole('button', { name: 'Jahresübersicht Digitalfoto 2022' }).click();
+  await openYearOverview(page, 'Digitalfoto');
   await expect(page.getByRole('alert')).toContainText(message);
   await expect(page.getByRole('alert')).toContainText(detail);
 });
+
+for (const { contentType, body } of [
+  { contentType: 'text/plain', body: 'Bad Gateway' },
+  { contentType: 'application/json', body: JSON.stringify('Bad Gateway') },
+]) {
+  test(`the overview preserves the HTTP status for a ${contentType} proxy error`, async ({ page }) => {
+    await page.route(`${api}/photos?year=2022`, route => route.fulfill({ status: 502, contentType, body }));
+
+    await openYearOverview(page, 'Digitalfoto');
+    await expect(page.getByRole('alert')).toHaveText('Request failed with status 502');
+  });
+}
 
 test('the real clipboard contains TSV and an Excel table with numeric elapsed times', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -161,8 +174,7 @@ test('the real clipboard contains TSV and an Excel table with numeric elapsed ti
       },
     } satisfies VideoOverviewStatus,
   }));
-  await page.getByText('Video', { exact: true }).click();
-  await page.getByRole('button', { name: 'Jahresübersicht Video 2022' }).click();
+  await openYearOverview(page, 'Video');
   await expect(page.getByRole('progressbar', { name: '5 von 5 Videos geprüft' })).toHaveAttribute('value', '5');
   await page.getByRole('button', { name: 'Für Excel kopieren' }).click();
   await expect(page.getByText('Für Excel kopiert.')).toBeVisible();
