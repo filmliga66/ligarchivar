@@ -52,6 +52,11 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
     {
         if (mkdirat(Descriptor, name, 0x1c0) != 0) // 0700, even with a permissive umask
             throw Failure("Temporäres Verzeichnis konnte nicht erstellt werden.");
+        return OpenWorkspace(name);
+    }
+
+    public RawArchiveDirectory OpenWorkspace(string name)
+    {
         var directory = new RawArchiveDirectory(OpenHandle(Descriptor, name,
             DirectoryFlag | NoFollow | CloseOnExec), false);
         var identity = directory.Identity;
@@ -100,11 +105,16 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
 
     public void Publish(RawArchiveDirectory workspace, string temporaryName, string target)
     {
-        // RENAME_NOREPLACE: no fallback to copy, overwrite or a check-then-rename.
-        if (renameat2(workspace.Descriptor, temporaryName, Descriptor, target, 1) != 0)
-            throw Failure("Das DNG konnte nicht ohne Überschreiben abgelegt werden.");
+        workspace.MoveFileTo(temporaryName, this, target);
         Flush();
         workspace.Flush();
+    }
+
+    public void MoveFileTo(string name, RawArchiveDirectory destination, string target)
+    {
+        // RENAME_NOREPLACE: no fallback to copy, overwrite or a check-then-rename.
+        if (renameat2(Descriptor, name, destination.Descriptor, target, 1) != 0)
+            throw Failure("Die Datei konnte nicht ohne Überschreiben verschoben werden.");
     }
 
     public string? GetTargetConflict(string target) =>
@@ -130,7 +140,7 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
     public static void SyncFile(FileStream file)
     {
         if (fsync(file.SafeFileHandle.DangerousGetHandle().ToInt32()) != 0)
-            throw Failure("Das DNG konnte nicht dauerhaft gespeichert werden.");
+            throw Failure("Die Datei konnte nicht dauerhaft gespeichert werden.");
     }
 
     public void RemoveFile(string name)

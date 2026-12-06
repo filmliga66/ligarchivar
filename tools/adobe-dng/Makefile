@@ -8,11 +8,18 @@ LDLIBS += -lraw -ljpeg -ljxl -ljxl_threads -lz
 ligarchivar-dng: build/convert.o $(OBJECTS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+.PHONY: check
+check: build/bayer-pattern-test
+	./build/bayer-pattern-test
+
 build:
 	mkdir -p $@
 
-build/convert.o: convert.cpp | build
+build/convert.o: convert.cpp bayer-pattern.h | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+build/bayer-pattern-test: bayer-pattern-test.cpp bayer-pattern.h | build
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $< -lraw
 
 build/%.o: $(SDK)/%.cpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@

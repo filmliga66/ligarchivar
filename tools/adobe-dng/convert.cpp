@@ -1,3 +1,4 @@
+#include "bayer-pattern.h"
 #include "dng_camera_profile.h"
 #include "dng_exceptions.h"
 #include "dng_exif.h"
@@ -9,8 +10,6 @@
 #include "dng_info.h"
 #include "dng_negative.h"
 #include "dng_shared.h"
-
-#include <libraw/libraw.h>
 
 #include <algorithm>
 #include <array>
@@ -109,7 +108,10 @@ struct CameraRaw {
         if (raw.raw_image && data.idata.filters >= 1000 && data.idata.colors == 3)
         {
             channels = 1;
-            readBayer();
+            const auto pattern = readBayerPattern(decoder);
+            cfa = pattern.colors;
+            black = pattern.black;
+            bayerPhase = pattern.phase;
         }
         else if (!data.idata.filters && data.idata.colors == 3 && (raw.color3_image || raw.color4_image))
             channels = 3;
@@ -163,33 +165,6 @@ struct CameraRaw {
 
     bool isBayer() const { return decoder.imgdata.idata.filters != 0; }
 
-    void readBayer()
-    {
-        const auto &data = decoder.imgdata;
-        // Bayer is defined relative to the active area. Check all rows in LibRaw's filter word.
-        for (int row = 0; row < 8; ++row)
-            for (int col = 0; col < 2; ++col)
-            {
-                const int channel = decoder.COLOR(active.t + row, active.l + col);
-                require(channel >= 0 && channel < 4, "Unbekannte RAW-Farbfilteranordnung.");
-                const auto color = std::string_view("RGB").find(data.idata.cdesc[channel]);
-                require(color != std::string_view::npos, "Unbekannter RAW-Farbfilter.");
-                const int index = (row % 2) * 2 + col;
-                if (row < 2)
-                {
-                    cfa[index] = static_cast<uint8>(color);
-                    black[index] = real64(data.color.black) + data.color.cblack[channel];
-                }
-                else
-                    require(cfa[index] == color, "Dieses RAW-Farbfiltermuster wird nicht unterstützt.");
-            }
-        constexpr std::array<std::array<uint8, 4>, 4> patterns{
-            {{1, 0, 2, 1}, {0, 1, 1, 2}, {2, 1, 1, 0}, {1, 2, 0, 1}}};
-        const auto phase = std::find(patterns.begin(), patterns.end(), cfa);
-        require(phase != patterns.end(), "Dieses RAW-Farbfiltermuster wird nicht unterstützt.");
-        bayerPhase = static_cast<uint32>(phase - patterns.begin());
-    }
-
     uint16 sample(unsigned row, unsigned col, unsigned channel) const
     {
         const auto &data = decoder.imgdata;
@@ -221,9 +196,28 @@ void fillImage(const CameraRaw &raw, dng_image &image)
     }
 }
 
-void setColor(const CameraRaw &raw, dng_negative &negative)
+dng_matrix_3by3 cameraMatrix(const CameraRaw &raw)
 {
     const auto &color = raw.decoder.imgdata.color;
+    dng_matrix_3by3 matrix;
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            matrix[row][col] = color.cam_xyz[row][col];
+    require(matrix.MaxEntry() > 0, "Für dieses Farb-RAW ist keine Kameramatrix verfügbar.");
+    return matrix;
+}
+
+dng_vector cameraNeutral(const CameraRaw &raw)
+{
+    const auto &color = raw.decoder.imgdata.color;
+    if (!std::all_of(color.cam_mul, color.cam_mul + 3, [](float value) { return std::isfinite(value) && value > 0; }))
+        return {};
+    return dng_vector_3(real64(color.cam_mul[1]) / color.cam_mul[0], 1,
+                        real64(color.cam_mul[1]) / color.cam_mul[2]);
+}
+
+void setColor(const CameraRaw &raw, dng_negative &negative)
+{
     if (!raw.isBayer() && raw.channels == 1)
     {
         negative.SetMonochrome();
@@ -245,19 +239,58 @@ void setColor(const CameraRaw &raw, dng_negative &negative)
             negative.SetWhiteLevel(raw.white, channel);
         }
 
-    dng_matrix_3by3 matrix;
-    for (int row = 0; row < 3; ++row)
-        for (int col = 0; col < 3; ++col)
-            matrix[row][col] = color.cam_xyz[row][col];
-    require(matrix.MaxEntry() > 0, "Für dieses Farb-RAW ist keine Kameramatrix verfügbar.");
     AutoPtr<dng_camera_profile> profile(new dng_camera_profile());
     profile->SetCalibrationIlluminant1(lsD65);
-    profile->SetColorMatrix1(matrix);
+    profile->SetColorMatrix1(cameraMatrix(raw));
     negative.AddProfile(profile);
 
-    if (std::all_of(color.cam_mul, color.cam_mul + 3, [](float value) { return std::isfinite(value) && value > 0; }))
-        negative.SetCameraNeutral(dng_vector_3(color.cam_mul[1] / color.cam_mul[0], 1,
-                                               color.cam_mul[1] / color.cam_mul[2]));
+    const auto neutral = cameraNeutral(raw);
+    if (neutral.NotEmpty())
+        negative.SetCameraNeutral(neutral);
+}
+
+void verifyColor(const CameraRaw &raw, const dng_shared &shared)
+{
+    const auto &profile = shared.fCameraProfile;
+    const auto &actual = profile.fColorMatrix1;
+    const auto &neutral = shared.fAsShotNeutral;
+    const auto &balance = shared.fAnalogBalance;
+    const auto colorChannels = raw.isBayer() ? 3 : raw.channels;
+    require(shared.fExtraCameraProfiles.empty()
+            && profile.fColorMatrix2.IsEmpty() && profile.fColorMatrix3.IsEmpty()
+            && profile.fForwardMatrix1.IsEmpty() && profile.fReductionMatrix1.IsEmpty()
+            && shared.fCameraCalibration1.IsEmpty()
+            && (balance.IsEmpty() || balance.Count() == colorChannels)
+            && !shared.fAsShotWhiteXY.IsValid(),
+            "Das DNG enthält nicht übertragene Farbkalibrierungsdaten.");
+    // The writer also emits the identity AnalogBalance, which carries no correction.
+    for (uint32 channel = 0; channel < balance.Count(); ++channel)
+        require(balance[channel] == 1, "Das DNG enthält einen unerwarteten analogen Farbabgleich.");
+    if (!raw.isBayer() && raw.channels == 1)
+    {
+        require(actual.IsEmpty() && neutral.IsEmpty(), "Unerwartete Farbdaten im monochromen DNG.");
+        return;
+    }
+
+    // Compare the parsed tags before dng_negative can normalize or substitute them.
+    // The SDK normalizes the source matrix and stores it in units of 1/10000.
+    auto expected = cameraMatrix(raw);
+    dng_camera_profile::NormalizeColorMatrix(expected);
+    require(actual.Rows() == 3 && actual.Cols() == 3 && profile.fCalibrationIlluminant1 == lsD65,
+            "DNG-Kamerafarbmatrix oder Referenzlicht stimmt nicht mit der Quelle überein.");
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            require(std::abs(actual[row][col] - expected[row][col]) <= 0.00005,
+                    "DNG-Kamerafarbmatrix stimmt nicht mit der Quelle überein.");
+
+    auto expectedNeutral = cameraNeutral(raw);
+    if (expectedNeutral.NotEmpty())
+        expectedNeutral.Scale(1.0 / expectedNeutral.MaxEntry());
+    require(neutral.Count() == expectedNeutral.Count(), "DNG-Weißabgleich stimmt nicht mit der Quelle überein.");
+    // AsShotNeutral is stored in units of 1/1000000. Allow half a unit plus floating-point error.
+    for (uint32 channel = 0; channel < neutral.Count(); ++channel)
+        require(std::abs(neutral[channel] - expectedNeutral[channel]) <= 0.000000500001,
+                "DNG-Weißabgleich stimmt nicht mit der Quelle überein.");
 }
 
 void writeDng(const CameraRaw &raw, const char *target, bool modern)
@@ -341,6 +374,7 @@ void verifyDng(const CameraRaw &raw, const char *target, bool modern)
                     && ifd.fBlackLevel[0][0][channel] == raw.black[channel],
                     "DNG-Schwarzwerte stimmen nicht mit der Quelle überein.");
 
+    verifyColor(raw, *info.fShared);
     AutoPtr<dng_negative> negative(host.Make_dng_negative());
     negative->Parse(host, stream, info);
     negative->PostParse(host, stream, info);

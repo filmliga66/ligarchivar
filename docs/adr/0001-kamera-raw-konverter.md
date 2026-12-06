@@ -30,13 +30,17 @@ Der Verifikationsprozess dekodiert die private RAW-Kopie erneut und liest die
 erste, unentwickelte Bildstufe aus dem geschriebenen DNG. Er vergleicht jedes
 Sample einschließlich der Randbereiche, außerdem Bildtyp, Abmessungen, aktive
 Fläche, Beschnitt, Bittiefe, Kanalanordnung, Farbfilter, Schwarz- und Weißwerte,
-Orientierung, Kamera sowie die vorhandene EXIF-Aufnahmezeit. Ligarchivar
-veröffentlicht die Datei erst nach erfolgreicher Prüfung.
+Farbmatrix, vorhandenen Weißabgleich, Orientierung, Kamera sowie die vorhandene
+EXIF-Aufnahmezeit. Ligarchivar veröffentlicht die Datei erst nach erfolgreicher
+Prüfung.
 
 [`tools/docker-raw-conversion-test.py`](../../tools/docker-raw-conversion-test.py)
 überprüft beide Ausgabeprofile mit den CC0-Referenzen Canon EOS 350D Voll-CR2
 (Datei 758) und Canon EOS 40D sRAW (2102) aus [raw.pixls.us](https://raw.pixls.us/).
-Vertauschte Bildkacheln und abgeschnittene DNGs müssen die Prüfung verfehlen.
+Vertauschte Bildkacheln, geänderte Farbkalibrierung und abgeschnittene DNGs
+müssen die Prüfung verfehlen. Bei einer Nikon D200 (824) wird das DNG-Farbfiltermuster
+gegen die NEF-Metadaten geprüft; LibRaw rundet den ungeraden linken Rand dabei
+auf. Ein nativer Test prüft Phase und Schwarzwerte mit ungeradem aktivem Rand.
 Nur das geprüfte Sensorlayout der EOS 350D Voll-CR2 ist zur Entfernung
 freigegeben. Bei sRAW produziert LibRaw bereits rekonstruierte und begrenzte
 RGB-Samples; ihr verlustfreier Erhalt im DNG belegt nicht den Erhalt der
@@ -45,5 +49,8 @@ prüft die Konvertierung mit RAW-Erhalt für eine weitere Variante.
 
 Die Quellenentfernung setzt außerdem ein exklusiv beschreibbares lokales
 Archiv, sichere Veröffentlichung und dauerhafte Protokollierung voraus.
-Ein Neustart darf eine unterbrochene Entfernung nicht wiederholen. Bereits
-veröffentlichte Ersatz-DNGs bleiben beim Umbenennen geschützt.
+Das Original wird bis zum letzten Audit-Eintrag im privaten Arbeitsverzeichnis
+aufbewahrt. Schlägt die Protokollierung fehl, wird es ohne Überschreiben an
+seinen bisherigen Pfad zurückgelegt. Ein Neustart kann ein Original mit noch
+offener Entfernungsabsicht zurücklegen, führt aber keine ausstehende Löschung
+aus. Bereits veröffentlichte Ersatz-DNGs bleiben beim Umbenennen geschützt.

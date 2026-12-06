@@ -41,7 +41,7 @@ def api(container, method, endpoint, payload=None):
 
 
 def start(archive_volume, audit_volume, exclusive, damage=None, source=None, profile="1.4"):
-    converter = ["-e", "RAW_DNG_CONVERTER_PATH=/tmp/test-dng"] if damage in ("truncated", "pixels") else []
+    converter = ["-e", "RAW_DNG_CONVERTER_PATH=/tmp/test-dng"] if damage else []
     container = docker("run", "--detach",
                        "--mount", f"type=volume,source={archive_volume},target=/archive",
                        "--mount", f"type=volume,source={audit_volume},target=/audit",
@@ -86,6 +86,16 @@ def swap_tiles(data):
         data[offset:end] = data[middle:end] + data[offset:middle]
 
 
+def change_color_tag(data, tag, field_type, count, number_format):
+    endian, entries = tiff_entries(data)
+    actual_type, actual_count, field = entries[tag]
+    require((actual_type, actual_count) == (field_type, count), f"Unexpected layout for color tag {tag}")
+    offset, = struct.unpack_from(endian + "I", data, field)
+    numerator, denominator = struct.unpack_from(endian + number_format + "I", data, offset)
+    require(denominator > 0, f"Invalid rational for color tag {tag}")
+    struct.pack_into(endian + number_format, data, offset, numerator + denominator // 8)
+
+
 def install_damaging_converter(container, damage, source):
     wrapper = b"""#!/bin/sh
 set -eu
@@ -102,11 +112,18 @@ fi
         docker("exec", "-i", container, "sh", "-ec", 'cat >/tmp/check-source.CR2', input=source.read_bytes())
         in_container(container, "ligarchivar-dng", "convert", "1.4", "/tmp/check-source.CR2", "/tmp/reference.dng")
         altered = bytearray(in_container(container, "cat", "/tmp/reference.dng"))
-        swap_tiles(altered)
-        docker("exec", "-i", container, "sh", "-ec", 'cat >/tmp/different-pixels.dng', input=altered)
+        if damage == "pixels":
+            swap_tiles(altered)
+        elif damage == "matrix":
+            change_color_tag(altered, 50721, 10, 9, "i")  # ColorMatrix1, signed rational
+        elif damage == "neutral":
+            change_color_tag(altered, 50728, 5, 3, "I")  # AsShotNeutral, unsigned rational
+        else:
+            raise ValueError(f"Unknown converter fault: {damage}")
+        docker("exec", "-i", container, "sh", "-ec", 'cat >/tmp/altered.dng', input=altered)
         wrapper += b"""
 if [ "$1" = convert ]; then
-    cp /tmp/different-pixels.dng "$target"
+    cp /tmp/altered.dng "$target"
 else
     exec ligarchivar-dng "$@"
 fi
@@ -115,7 +132,7 @@ fi
            'cat >/tmp/test-dng; chmod 755 /tmp/test-dng', input=wrapper)
 
 
-def fail_removal_intent_write(container):
+def fail_audit_write(container, action):
     database = "/audit/rename-audit.sqlite"
     in_container(container, "install", "-d", "-m", "0755", "-o", uid, "-g", uid, directory)
     in_container(container, "touch", f"{directory}/seed.jpg")
@@ -124,16 +141,16 @@ def fail_removal_intent_write(container):
         local_database = Path(work) / "audit.sqlite"
         local_database.write_bytes(in_container(container, "cat", database))
         with sqlite3.connect(local_database) as connection:
-            connection.execute("""
+            connection.execute(f"""
                 CREATE TRIGGER reject_removal BEFORE INSERT ON audit_entries
-                WHEN NEW.action = 'raw-removal-pending'
+                WHEN NEW.action = '{action}'
                 BEGIN SELECT RAISE(ABORT, 'simulated audit failure'); END
                 """)
         # This is a disposable volume, with no active archive writes or pooled connection.
         docker("exec", "-i", container, "sh", "-ec", 'cat > "$1"', "sh", database, input=local_database.read_bytes())
 
 
-def convert(container, source, exclusive, damage=None, keep_unreleased_profile=False,
+def convert(container, source, exclusive, can_replace, damage=None, audit_failure=None,
             expected_version=(1, 4, 0, 0)):
     name = "IMG_bearbeitet.Cr2"
     original = f"{directory}/{name}"
@@ -142,11 +159,12 @@ def convert(container, source, exclusive, damage=None, keep_unreleased_profile=F
     docker("exec", "-i", "--user", f"{uid}:{uid}", container,
            "sh", "-ec", 'cat > "$1"; touch -m -t 202204030605.07 "$1"', "sh", original, input=source.read_bytes())
     unreadable = f"{directory}/zz-unreadable.CR2"
-    expected_removal = exclusive and not keep_unreleased_profile and damage is None
+    expected_removal = exclusive and can_replace and not damage and not audit_failure
     check_independent_failure = expected_removal
     if check_independent_failure:
         in_container(container, "install", "-m", "000", "/dev/null", unreadable)
     confirmed_time = in_container(container, "stat", "-c", "%y", original)
+    confirmed_identity = in_container(container, "stat", "-c", "%d:%i", original)
     arguments = "?" + urlencode({"path": event})
     preview = api(container, "GET", "/api/events/raw/preview" + arguments)
     require(preview["candidates"][0] == {
@@ -162,14 +180,15 @@ def convert(container, source, exclusive, damage=None, keep_unreleased_profile=F
         if job["state"] != "running":
             break
         time.sleep(0.25)
-    expected_state = "interrupted" if damage == "audit-failure" else "completed"
+    expected_state = "interrupted" if audit_failure else "completed"
     require(job["state"] == expected_state, f"Unexpected job result: {job}")
     result = job["files"][0]
-    file_state = "failed" if damage in ("truncated", "pixels") else "created"
+    file_state = "failed" if damage else "created"
     require(result["state"] == file_state, f"Unexpected conversion result: {result}")
-    if damage == "pixels":
-        require("Bildwerte" in result["reason"], f"Expected a sample mismatch: {result}")
-    if keep_unreleased_profile:
+    mismatch = {"pixels": "Bildwerte", "matrix": "Kamerafarbmatrix", "neutral": "Weißabgleich"}.get(damage)
+    if mismatch:
+        require(mismatch in result["reason"], f"Expected a {damage} mismatch: {result}")
+    if not can_replace:
         require(result["verification"] == "samples" and "Sensorlayout" in result["reason"],
                 f"Expected a clear partial verification result: {result}")
     require(result["sourceStatus"] == ("removed" if expected_removal else "retained"),
@@ -189,6 +208,9 @@ def convert(container, source, exclusive, damage=None, keep_unreleased_profile=F
         expected = fixtures["digest"](source)
         actual = in_container(container, "sha256sum", original).decode().split()[0]
         require(actual == expected, "Original was changed")
+        require(in_container(container, "stat", "-c", "%d:%i", original) == confirmed_identity
+                and in_container(container, "stat", "-c", "%y", original) == confirmed_time,
+                "The original inode or timestamp was not retained")
     if check_independent_failure:
         require(job["files"][1]["state"] == "skipped", f"The unreadable source was not skipped: {job}")
         in_container(container, "test", "-f", unreadable)
@@ -213,7 +235,7 @@ def verify_rename_protection(container):
     in_container(container, "test", "-f", renamed_dng)
 
 
-def test_installation(source, exclusive, damage=None, keep_unreleased_profile=False,
+def test_installation(source, exclusive, can_replace, damage=None, audit_failure=None,
                       profile="1.4", expected_version=(1, 4, 0, 0)):
     archive_volume = docker("volume", "create").decode().strip()
     audit_volume = docker("volume", "create").decode().strip()
@@ -221,30 +243,39 @@ def test_installation(source, exclusive, damage=None, keep_unreleased_profile=Fa
     container = None
     try:
         container = start(archive_volume, audit_volume, exclusive, damage, source, profile)
-        if damage == "audit-failure":
-            fail_removal_intent_write(container)
-        job_id = convert(container, source, exclusive, damage=damage, keep_unreleased_profile=keep_unreleased_profile,
-                         expected_version=expected_version)
+        if audit_failure:
+            fail_audit_write(container, audit_failure)
+        job_id = convert(container, source, exclusive, can_replace, damage, audit_failure, expected_version)
+        original = f"{directory}/IMG_bearbeitet.Cr2"
+        if audit_failure == "raw-removed":
+            # Live rollback has already been checked. Simulate a crash before that rollback,
+            # with the same durable intent and the original inode staged in the workspace.
+            workspace = f"{directory}/.ligarchivar-raw-{job_id.replace('-', '')}-0"
+            docker("exec", "--user", f"{uid}:{uid}", container, "sh", "-ec",
+                   'mkdir -m 700 "$1"; mv "$2" "$1/original.raw"', "sh", workspace, original)
         docker("rm", "-f", container)
         container = None
         container = start(archive_volume, audit_volume, exclusive)
         recovered = api(container, "GET", "/api/events/raw?" + urlencode({"path": event, "id": job_id}))
-        expected_state = "interrupted" if damage == "audit-failure" else "completed"
+        expected_state = "interrupted" if audit_failure else "completed"
         require(recovered["state"] == expected_state and recovered["id"] == job_id, "Result did not survive restart")
         audit = api(container, "GET", f"/api/audit/{job_id}")
-        if damage == "audit-failure":
+        if audit_failure:
             expected = "raw-interrupted"
             require(recovered["files"][0]["sourceStatus"] == "retained", "Recovery did not preserve the source")
-            in_container(container, "test", "-f", f"{directory}/IMG_bearbeitet.Cr2")
+            actual = in_container(container, "sha256sum", original).decode().split()[0]
+            require(actual == fixtures["digest"](source), "Recovery did not restore the original bytes")
         else:
-            expected = "raw-failed" if damage else (
-                "raw-removed" if exclusive and not keep_unreleased_profile else "raw-retained")
+            expected = "raw-failed" if damage else ("raw-removed" if exclusive and can_replace else "raw-retained")
         original_entries = [entry["action"] for entry in audit if entry["sourcePath"].endswith("/IMG_bearbeitet.Cr2")]
         require(original_entries[-1] == expected, "Wrong durable source status")
-        if keep_unreleased_profile:
+        if audit_failure:
+            require(("raw-removal-pending" in original_entries) == (audit_failure == "raw-removed"),
+                    "Wrong removal intent for audit fault")
+        if not can_replace:
             require("raw-samples-verified" in original_entries and "raw-removal-pending" not in original_entries,
                     "Partial verification was not recorded separately from removal")
-        if exclusive and not damage and not keep_unreleased_profile:
+        if exclusive and can_replace and not damage and not audit_failure:
             verify_rename_protection(container)
             renamed = f"{directory}/A_2022-01-02_001_bearbeitet.dng"
             copied = f"{directory}/Restore.dng"
@@ -268,25 +299,48 @@ def test_installation(source, exclusive, damage=None, keep_unreleased_profile=Fa
             docker("volume", "rm", empty_audit_volume)
 
 
+def verify_nikon_cfa(source):
+    image_data = docker("run", "--rm", "-i", "--entrypoint", "sh", image, "-ec", """
+        cat >/tmp/source.NEF
+        ligarchivar-dng convert 1.4 /tmp/source.NEF /tmp/output.dng
+        ligarchivar-dng verify 1.4 /tmp/source.NEF /tmp/output.dng >&2
+        cat /tmp/output.dng
+        """, input=source.read_bytes())
+    endian, entries = tiff_entries(image_data)
+    field_type, count, field = entries[50829]  # ActiveArea
+    require((field_type, count) == (4, 4), "Unexpected DNG ActiveArea layout")
+    offset, = struct.unpack_from(endian + "I", image_data, field)
+    top, left, _, _ = struct.unpack_from(endian + "4I", image_data, offset)
+    require((top, left) == (0, 2), f"Unexpected visible origin for Nikon D200: {(top, left)}")
+    field_type, count, field = entries[33422]  # CFAPattern
+    # The NEF's Exif.SubImage2.CFAPattern is GRBG at the raw image origin.
+    # LibRaw rounds the nominal odd margin up to two, retaining the raw phase.
+    require((field_type, count) == (1, 4) and image_data[field:field + 4] == bytes((1, 0, 2, 1)),
+            "DNG CFA does not match the Nikon D200 visible-area pattern")
+
+
 with tempfile.TemporaryDirectory(prefix="ligarchivar-raw-fixture-") as work:
-    for reference, can_replace in zip(fixtures["FIXTURES"], [True, False], strict=True):
+    for reference in fixtures["FIXTURES"]:
         original = Path(work) / "source.CR2"
         fixtures["download_fixture"](original, reference)
-        test_installation(original, exclusive=True, keep_unreleased_profile=not can_replace)
+        can_replace = reference["can_replace"]
+        test_installation(original, exclusive=True, can_replace=can_replace)
         print(f'{reference["name"]}: container conversion and audit verified', flush=True)
         if can_replace:
-            for damage in ("truncated", "pixels", "audit-failure"):
-                test_installation(original, exclusive=True, damage=damage)
+            for damage in ("truncated", "pixels", "matrix", "neutral"):
+                test_installation(original, exclusive=True, can_replace=True, damage=damage)
                 print(f'{reference["name"]}: source retained for {damage} DNG data', flush=True)
-        modern_version = (1, 7, 1, 0) if can_replace else (1, 7, 0, 0)
-        test_installation(original, exclusive=False, keep_unreleased_profile=not can_replace,
-                          profile="1.7", expected_version=modern_version)
+            for action in ("raw-removal-pending", "raw-removed"):
+                test_installation(original, exclusive=True, can_replace=True, audit_failure=action)
+                print(f'{reference["name"]}: source retained when {action} audit fails', flush=True)
+        test_installation(original, exclusive=False, can_replace=can_replace,
+                          profile="1.7", expected_version=reference["modern_version"])
         print(f'{reference["name"]}: DNG 1.7 profile read back and verified', flush=True)
-    # CC0 full CR2 from a Canon model outside the replacement profiles.
-    fixtures["download_fixture"](original, {
-        "id": 1018,
-        "file": "Canon%20-%20EOS%2020D%20-%20RAW%20%283%3A2%29.CR2",
-        "sha256": "db78660d48589130d99e0bc621424851eb0f84df052634fb5bc89c7a02fe7033",
+    nikon = Path(work) / "source.NEF"
+    fixtures["download_fixture"](nikon, {
+        "id": 824,
+        "file": "Nikon%20-%20D200%20-%2012bit%2012bit%20uncompressed%20%283%3A2%29.nef",
+        "sha256": "d468895b0b30a60d05a7f6468d69f2f15830dd49b2d82698b34245072a22e747",
     })
-    test_installation(original, exclusive=True, keep_unreleased_profile=True)
-    print("EOS 20D: DNG published; RAW retained without an approved sensor layout", flush=True)
+    verify_nikon_cfa(nikon)
+    print("Nikon D200: Bayer pattern verified against NEF metadata after LibRaw margin adjustment", flush=True)

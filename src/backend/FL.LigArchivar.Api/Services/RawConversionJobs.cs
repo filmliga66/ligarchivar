@@ -4,12 +4,15 @@ using System.Threading.Channels;
 using FL.LigArchivar.Api.Models;
 using FL.LigArchivar.Core.Data;
 using Microsoft.Data.Sqlite;
+using FileState = FL.LigArchivar.Api.Models.RawConversionFileState;
+using SourceStatus = FL.LigArchivar.Api.Models.RawConversionSourceStatus;
 
 namespace FL.LigArchivar.Api.Services;
 
 public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore store, AdobeDngConverter converter,
     IConfiguration configuration, ILogger<RawConversionJobs> logger) : BackgroundService
 {
+    private const string StagedOriginal = "original.raw";
     private readonly byte[] _confirmationKey = RandomNumberGenerator.GetBytes(32);
     private readonly bool _exclusiveArchive = configuration.GetValue("RAW_EXCLUSIVE_ARCHIVE", false);
     private readonly Channel<Work> _queue = Channel.CreateUnbounded<Work>(new UnboundedChannelOptions { SingleReader = true });
@@ -49,7 +52,8 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
 
             var job = new RawConversionJobDto(id, path, converter.Version, "running",
                 plan.Files.Select(file => new RawConversionFileDto(file.Candidate.SourceName, file.Candidate.TargetName,
-                    "pending", file.Snapshot is null ? "unknown" : "retained", file.Candidate.ExclusionReason,
+                    FileState.Pending, file.Snapshot is null ? SourceStatus.Unknown : SourceStatus.Retained,
+                    file.Candidate.ExclusionReason,
                     SourceFileId: file.Snapshot?.Identity.FileId, SourceSha256: file.Snapshot?.Sha256)).ToArray());
             lock (_gate)
             {
@@ -219,12 +223,23 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             bool cancelled;
             lock (_gate)
                 cancelled = work.Cancelled;
-            if (file.Candidate.ExclusionReason is { } reason)
-                Record(work, index, result with { State = "skipped", Reason = reason }, "raw-skipped");
-            else if (cancelled || stoppingToken.IsCancellationRequested)
-                Record(work, index, result with { State = "skipped", Reason = "Der Lauf wurde abgebrochen." }, "raw-skipped");
+            var skipReason = file.Candidate.ExclusionReason;
+            if (cancelled || stoppingToken.IsCancellationRequested)
+                skipReason ??= "Der Lauf wurde abgebrochen.";
+            if (skipReason is not null)
+                Record(work, index, result with
+                {
+                    State = FileState.Skipped,
+                    SourceStatus = ObserveSource(directory, file),
+                    Reason = skipReason,
+                }, "raw-skipped");
             else if (converterError is not null)
-                Record(work, index, result with { State = "failed", Reason = converterError }, "raw-failed");
+                Record(work, index, result with
+                {
+                    State = FileState.Failed,
+                    SourceStatus = ObserveSource(directory, file),
+                    Reason = converterError,
+                }, "raw-failed");
             else
                 await ConvertFileAsync(work, index, directory, stoppingToken);
         }
@@ -239,18 +254,22 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
     {
         var file = work.Plan.Files[index];
         var result = work.Job.Files[index];
-        var workspaceName = $".ligarchivar-raw-{Guid.NewGuid():N}";
+        var workspaceName = WorkspaceName(work.Job.Id, index);
         var sourceCopy = "source" + Path.GetExtension(result.SourceName);
         const string output = "converted.dng";
         RawArchiveDirectory? workspace = null;
         bool published = false;
-        bool removed = false;
+        bool restoredSource = false;
         try
         {
             if (directory.GetTargetConflict(result.TargetName) is { } conflict)
             {
-                Record(work, index, result with { State = "skipped", Reason = $"Das Ziel ist belegt: {conflict}." },
-                    "raw-skipped");
+                Record(work, index, result with
+                {
+                    State = FileState.Skipped,
+                    SourceStatus = ObserveSource(directory, file),
+                    Reason = $"Das Ziel ist belegt: {conflict}.",
+                }, "raw-skipped");
                 return;
             }
             workspace = directory.CreateWorkspace(workspaceName);
@@ -276,28 +295,33 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             using var current = OpenPreparedDirectory(work.Plan);
             if (current.GetTargetConflict(result.TargetName) is { } occupied)
             {
-                Record(work, index, result with { State = "skipped", Reason = $"Das Ziel ist belegt: {occupied}." },
-                    "raw-skipped");
+                Record(work, index, result with
+                {
+                    State = FileState.Skipped,
+                    SourceStatus = ObserveSource(current, file),
+                    Reason = $"Das Ziel ist belegt: {occupied}.",
+                }, "raw-skipped");
                 return;
             }
 
             var fullLayout = verification == DngVerification.FullLayout;
             result = result with
             {
-                State = "verified",
+                State = FileState.Verified,
                 VerifiedSha256 = verified.Sha256,
                 Verification = fullLayout ? "complete" : "samples",
             };
             Record(work, index, result, fullLayout ? "raw-verified" : "raw-samples-verified", verified);
             current.Publish(workspace, output, result.TargetName);
             published = true;
-            result = result with { State = "created" };
+            result = result with { State = FileState.Created };
             Record(work, index, result, "raw-created");
 
             if (!fullLayout || !file.Candidate.RemoveOriginal || !current.CanRemove(file.Snapshot.Identity))
             {
                 Record(work, index, result with
                 {
+                    SourceStatus = ObserveSource(current, file),
                     Reason = fullLayout ? "Das Archiv erlaubt keine sichere Entfernung des RAW-Originals."
                         : "Bildwerte und Aufnahmedaten stimmen überein. Das Sensorlayout dieser Variante ist nicht zur Entfernung freigegeben.",
                 }, "raw-retained");
@@ -313,17 +337,40 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 throw new IOException("Die RAW-Datei hat sich seit der Prüfung geändert.");
 
             // Only a dedicated, sole writer on a supported local filesystem reaches this point.
-            // The durable intent precedes unlink, and a restart never retries it.
+            // Until the removal is logged, keep the same inode in the private workspace
+            // so that it can be restored without overwriting anything at the original path.
             using var removalDirectory = OpenPreparedDirectory(work.Plan);
+            using var original = removalDirectory.OpenRegularFile(result.SourceName, out var sourceIdentity);
             if (!removalDirectory.CanRemove(file.Snapshot.Identity)
                 || removalDirectory.Find(result.TargetName) != publishedOutput.Identity
+                || sourceIdentity != file.Snapshot.Identity
                 || removalDirectory.Find(result.SourceName) != file.Snapshot.Identity)
                 throw new IOException("Quelle, Ziel oder Schreibzugriff konnten vor dem Entfernen nicht abgesichert werden.");
-            Record(work, index, result with { SourceStatus = "removing" }, "raw-removal-pending");
-            removalDirectory.RemoveFile(result.SourceName);
-            removed = true;
-            removalDirectory.Flush();
-            Record(work, index, result with { SourceStatus = "removed" }, "raw-removed");
+            RawArchiveDirectory.SyncFile(original);
+            Record(work, index, result with { SourceStatus = SourceStatus.Removing }, "raw-removal-pending");
+            removalDirectory.MoveFileTo(result.SourceName, workspace, StagedOriginal);
+            try
+            {
+                workspace.Flush();
+                removalDirectory.Flush();
+                Record(work, index, result with { SourceStatus = SourceStatus.Removed }, "raw-removed");
+            }
+            catch
+            {
+                try
+                {
+                    RestoreSource(workspace, removalDirectory, result.SourceName);
+                    restoredSource = true;
+                    work.Job.Files[index] = result with { SourceStatus = SourceStatus.Retained };
+                }
+                catch (IOException ex)
+                {
+                    var message = $"Die RAW-Quelle konnte nicht zurückgelegt werden. Sicherungsverzeichnis: {workspaceName}.";
+                    work.Job.Files[index] = result with { SourceStatus = SourceStatus.Unknown, Reason = message };
+                    throw new InvalidOperationException(message, ex);
+                }
+                throw;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -332,13 +379,18 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             // Reconcile publication rather than promising that no DNG was written.
             if (!published && result.VerifiedSha256 is not null && workspace?.Find(output) is null)
             {
-                Record(work, index, result with { State = "interrupted", Reason = ex.Message }, "raw-interrupted");
+                Record(work, index, result with
+                {
+                    State = FileState.Interrupted,
+                    SourceStatus = ObserveSource(directory, file),
+                    Reason = ex.Message,
+                }, "raw-interrupted");
                 return;
             }
             Record(work, index, result with
             {
-                State = published ? "created" : "failed",
-                SourceStatus = !removed && directory.Find(result.SourceName) == file.Snapshot?.Identity ? "retained" : "unknown",
+                State = published ? FileState.Created : FileState.Failed,
+                SourceStatus = restoredSource ? SourceStatus.Retained : ObserveSource(directory, file),
                 Reason = ex.Message,
             }, published ? "raw-retained" : "raw-failed");
         }
@@ -353,7 +405,10 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                         if (workspace.Find(name) is not null)
                             workspace.RemoveFile(name);
                     }
-                    directory.RemoveWorkspace(workspaceName, workspace);
+                    if (work.Job.Files[index].SourceStatus == SourceStatus.Removed)
+                        workspace.RemoveFile(StagedOriginal);
+                    if (workspace.Find(StagedOriginal) is null)
+                        directory.RemoveWorkspace(workspaceName, workspace);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -361,6 +416,31 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 }
                 finally { workspace.Dispose(); }
             }
+        }
+    }
+
+    private static string WorkspaceName(Guid jobId, int index) => $".ligarchivar-raw-{jobId:N}-{index}";
+
+    private static void RestoreSource(RawArchiveDirectory workspace, RawArchiveDirectory directory, string sourceName)
+    {
+        workspace.MoveFileTo(StagedOriginal, directory, sourceName);
+        directory.Flush();
+        workspace.Flush();
+    }
+
+    private string ObserveSource(RawArchiveDirectory directory, PreparedFile file)
+    {
+        if (file.Snapshot is null)
+            return SourceStatus.Unknown;
+        try
+        {
+            return directory.Find(file.Candidate.SourceName) == file.Snapshot.Identity
+                ? SourceStatus.Retained : SourceStatus.Unknown;
+        }
+        catch (IOException ex)
+        {
+            logger.LogWarning(ex, "Could not check RAW source {File}.", file.Candidate.SourceName);
+            return SourceStatus.Unknown;
         }
     }
 
@@ -397,7 +477,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
             try
             {
                 if (resolved is not null && OperatingSystem.IsLinux())
-                    directory = RawArchiveDirectory.Open(resolved.Value.Directory.Directory.FullName, false);
+                    directory = RawArchiveDirectory.Open(resolved.Value.Directory.Directory.FullName, _exclusiveArchive);
             }
             catch (IOException ex)
             {
@@ -408,17 +488,18 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 for (var index = 0; index < job.Files.Length; index++)
                 {
                     var file = job.Files[index];
-                    if (file.State is not ("pending" or "verified") && !(file.State == "created"
-                        && (file.SourceStatus == "removing" || file.SourceStatus == "retained" && file.Reason is null)))
+                    if (IsReconciled(file))
                         continue;
-                    var sourceStatus = "unknown";
-                    var state = "interrupted";
+                    var sourceStatus = SourceStatus.Unknown;
+                    var state = FileState.Interrupted;
                     if (directory is not null)
                     {
                         try
                         {
-                            if (SourceMatches(directory, file))
-                                sourceStatus = "retained";
+                            if (file.SourceStatus == SourceStatus.Removing)
+                                RecoverStagedSource(directory, job.Id, index, file);
+                            if (SourceMatches(directory, file.SourceName, file))
+                                sourceStatus = SourceStatus.Retained;
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
@@ -431,7 +512,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                                 using var output = directory.OpenRegularFile(file.TargetName, out _);
                                 if (RawReplacementMarker.IsPresent(output)
                                     && Convert.ToHexString(SHA256.HashData(output)) == file.VerifiedSha256)
-                                    state = "created";
+                                    state = FileState.Created;
                             }
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -448,14 +529,45 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
         }
     }
 
-    private static bool SourceMatches(RawArchiveDirectory directory, RawConversionFileDto file)
+    private static bool IsReconciled(RawConversionFileDto file) =>
+        file.State switch
+        {
+            FileState.Failed or FileState.Skipped or FileState.Interrupted =>
+                file.SourceStatus is SourceStatus.Retained or SourceStatus.Unknown,
+            FileState.Created => file.SourceStatus == SourceStatus.Removed
+                || ((file.SourceStatus is SourceStatus.Retained or SourceStatus.Unknown) && file.Reason is not null),
+            _ => false,
+        };
+
+    private void RecoverStagedSource(RawArchiveDirectory directory, Guid jobId, int index, RawConversionFileDto file)
+    {
+        var workspaceName = WorkspaceName(jobId, index);
+        if (directory.Find(workspaceName) is null)
+            return;
+        using var workspace = directory.OpenWorkspace(workspaceName);
+        if (workspace.Find(StagedOriginal) is not { } identity)
+            return;
+        if (!directory.CanRemove(identity) || directory.Find(file.SourceName) is not null
+            || !SourceMatches(workspace, StagedOriginal, file))
+        {
+            logger.LogWarning("Cannot restore RAW {File} automatically; preserved in {Workspace}.",
+                file.SourceName, workspaceName);
+            return;
+        }
+        RestoreSource(workspace, directory, file.SourceName);
+        // Restart only restores the staged original; it never completes a pending deletion.
+    }
+
+    private static bool SourceMatches(RawArchiveDirectory directory, string name, RawConversionFileDto file)
     {
         if (file.SourceFileId is null || file.SourceSha256 is null)
             return false;
-        using var source = directory.OpenRegularFile(file.SourceName, out var observed);
+        if (directory.Find(name) is not { IsRegular: true })
+            return false;
+        using var source = directory.OpenRegularFile(name, out var observed);
         return file.SourceFileId == observed.FileId
             && file.SourceSha256 == Convert.ToHexString(SHA256.HashData(source))
-            && observed == directory.Find(file.SourceName);
+            && observed == directory.Find(name);
     }
 
     private sealed record PreparedFile(RawConversionCandidateDto Candidate, RawFileIdentity? Identity, RawFileSnapshot? Snapshot);

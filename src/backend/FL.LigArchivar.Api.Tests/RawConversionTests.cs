@@ -56,14 +56,17 @@ public sealed class RawConversionTests : IDisposable
         (await client.GetAsync(PreviewUrl + "Link")).StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
     }
 
-    [Fact]
-    public async Task ActiveJobRejectsDuplicateStartAndRenameThenCancelsBetweenFiles()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActiveJobRejectsDuplicateStartAndRenameThenCancelsBetweenFiles(bool removeSkippedSource)
     {
         if (!OperatingSystem.IsLinux())
             return;
         var location = CreateEvent();
         File.WriteAllText(Path.Combine(location, "a.CR2"), "a");
-        File.WriteAllText(Path.Combine(location, "b.NEF"), "b");
+        var skippedSource = Path.Combine(location, "b.NEF");
+        File.WriteAllText(skippedSource, "b");
         var probe = Path.Combine(_root.FullName, "blocking-dng-converter");
         File.WriteAllText(probe, """
             #!/bin/sh
@@ -92,6 +95,8 @@ public sealed class RawConversionTests : IDisposable
             (await client.PostAsJsonAsync("/api/events/rename?path=" + EventPath, new { startNumber = 1 }))
                 .StatusCode.Should().Be(HttpStatusCode.Conflict);
             (await client.DeleteAsync($"{Url}&id={job.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+            if (removeSkippedSource)
+                File.Delete(skippedSource);
         }
         finally
         {
@@ -110,10 +115,11 @@ public sealed class RawConversionTests : IDisposable
         state.Files[0].State.Should().Be("failed");
         state.Files[0].Reason.Should().Contain("nicht konvertiert");
         state.Files[1].State.Should().Be("skipped");
-        state.Files.Should().OnlyContain(file => file.SourceStatus == "retained");
+        state.Files[0].SourceStatus.Should().Be("retained");
+        state.Files[1].SourceStatus.Should().Be(removeSkippedSource ? "unknown" : "retained");
         (await StartAsync(client, proposal)).StatusCode.Should().Be(HttpStatusCode.Conflict);
         File.Exists(Path.Combine(location, "a.CR2")).Should().BeTrue();
-        File.Exists(Path.Combine(location, "b.NEF")).Should().BeTrue();
+        File.Exists(skippedSource).Should().Be(!removeSkippedSource);
         Directory.EnumerateDirectories(location).Should().BeEmpty();
     }
 
@@ -159,9 +165,11 @@ public sealed class RawConversionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, "retained")]
-    [InlineData(true, "unknown")]
-    public async Task RecoveryDoesNotDeleteOrMistakeAReplacementForTheOriginal(bool replace, string expectedStatus)
+    [InlineData(false, "removing", "retained")]
+    [InlineData(true, "removing", "unknown")]
+    [InlineData(false, "unrecognized", "retained")]
+    public async Task RecoveryDoesNotDeleteOrMistakeAReplacementForTheOriginal(bool replace, string storedStatus,
+        string expectedStatus)
     {
         if (!OperatingSystem.IsLinux())
             return;
@@ -177,7 +185,7 @@ public sealed class RawConversionTests : IDisposable
             var captured = await CaptureSourceAsync(beforeClient, preview);
             var store = beforeCrash.Services.GetRequiredService<RawConversionStore>();
             store.Start(new RawConversionJobDto(id, EventPath, "0.8.0", "running", [
-                captured with { State = "created", SourceStatus = "removing", VerifiedSha256 = "wrong" },
+                 captured with { State = "created", SourceStatus = storedStatus, VerifiedSha256 = "wrong" },
             ]), "test-user");
         }
         File.WriteAllText(Path.Combine(directory, "capture.dng"), "unrelated");
