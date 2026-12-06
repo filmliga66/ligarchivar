@@ -73,21 +73,36 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
         if (Find(ProvenanceDirectory) is null)
             return false;
         using var protection = OpenWorkspace(ProvenanceDirectory);
-        return protection.Find(DngPathKey(name)) is not null;
+        return protection.FindReceipt(name) is not null;
     }
 
-    public void ProtectDngPath(string name)
+    public void ProtectDngPath(string name, Action<string> register)
     {
         using var protection = Find(ProvenanceDirectory) is null
             ? CreateWorkspace(ProvenanceDirectory) : OpenWorkspace(ProvenanceDirectory);
-        var key = DngPathKey(name);
-        using var receipt = protection.Find(key) is null
-            ? new FileStream(Path.Combine(protection.OpenPath, key), FileMode.CreateNew, FileAccess.Write, FileShare.None)
-            : protection.OpenRegularFile(key, out _);
-        SyncFile(receipt);
+        var existing = protection.FindReceipt(name);
+        if (existing is null)
+        {
+            // A file name is installed atomically. The database row must commit first
+            // so that power loss cannot leave a receipt missing from the correct store.
+            var receiptName = $"{DngPathKey(name)}.{Guid.NewGuid():N}";
+            register(receiptName);
+            using var created = new FileStream(Path.Combine(protection.OpenPath, receiptName), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None);
+            SyncFile(created);
+        }
+        else
+        {
+            using var receipt = protection.OpenRegularFile(existing, out _);
+            SyncFile(receipt);
+        }
         protection.Flush();
         Flush();
     }
+
+    private string? FindReceipt(string name) =>
+        Directory.EnumerateFileSystemEntries(OpenPath, $"{DngPathKey(name)}.*")
+            .Select(Path.GetFileName).FirstOrDefault();
 
     private static string DngPathKey(string name) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())));

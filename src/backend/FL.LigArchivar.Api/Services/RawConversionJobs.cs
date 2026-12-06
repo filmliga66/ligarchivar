@@ -312,7 +312,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
                 Verification = fullLayout ? "complete" : "samples",
             };
             Record(work, index, result, fullLayout ? "raw-verified" : "raw-samples-verified", verified);
-            current.ProtectDngPath(result.TargetName);
+            store.ProtectDngPath(current, result.TargetName);
             current.Publish(workspace, output, result.TargetName);
             published = true;
             result = result with { State = FileState.Created };

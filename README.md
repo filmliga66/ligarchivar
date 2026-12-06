@@ -210,10 +210,12 @@ from LigArchivar's own renames. This protects a known path even if external
 software replaces the DNG and drops its marker. Previously protected names
 remain reserved because a file at one of those names may be a rewritten copy.
 
-LigArchivar blocks deletion of DNGs whose provenance cannot be checked. An
-archive with protected paths cannot start new RAW jobs with an empty audit
-volume. Back up the audit volume along with the archive, including the hidden
-provenance directories, and restore them together.
+LigArchivar blocks deletion of DNGs whose provenance cannot be checked. Before
+releasing an unmarked DNG for deletion or starting a RAW job, LigArchivar checks
+that the audit database recognizes the archive's protection records. An empty,
+unrelated or older audit volume does not substitute for the matching history.
+Back up the audit volume along with the archive, including the hidden provenance
+directories, and restore them together.
 
 ---
 

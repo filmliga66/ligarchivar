@@ -276,6 +276,7 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
     archive_volume = docker("volume", "create").decode().strip()
     audit_volume = docker("volume", "create").decode().strip()
     empty_audit_volume = None
+    stale_audit_volume = None
     container = None
     try:
         container = start(archive_volume, audit_volume, exclusive, damage, source, profile)
@@ -312,6 +313,8 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
             require("raw-samples-verified" in original_entries and "raw-removal-pending" not in original_entries,
                     "Partial verification was not recorded separately from removal")
         if exclusive and can_replace and not damage and not audit_failure:
+            database = "/audit/rename-audit.sqlite"
+            stale_audit = in_container(container, "cat", database)
             verify_rename_protection(container)
             renamed = f"{directory}/A_2022-01-02_001_bearbeitet.dng"
             copied = f"{directory}/Restore.dng"
@@ -326,6 +329,16 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
             empty_audit_volume = docker("volume", "create").decode().strip()
             container = start(archive_volume, empty_audit_volume, exclusive)
             verify_lost_provenance(container, rename_url, copied)
+            docker("rm", "-f", container)
+            container = None
+            stale_audit_volume = docker("volume", "create").decode().strip()
+            docker("run", "--rm", "-i", "-v", f"{stale_audit_volume}:/audit", "--entrypoint", "sh", image,
+                   "-ec", 'cat >"$1"; chown "$2:$2" /audit "$1"', "sh", database, uid, input=stale_audit)
+            container = start(archive_volume, stale_audit_volume, exclusive)
+            # This populated backup knows the conversion but predates its rename receipt.
+            digest = in_container(container, "sha256sum", copied)
+            api(container, "POST", rename_url, {"startNumber": 1}, expected_status=503)
+            require(in_container(container, "sha256sum", copied) == digest, "The stale audit made the DNG deletable")
     except Exception:
         if container:
             subprocess.run(["docker", "logs", container], check=False)
@@ -336,6 +349,8 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
         docker("volume", "rm", audit_volume, archive_volume)
         if empty_audit_volume:
             docker("volume", "rm", empty_audit_volume)
+        if stale_audit_volume:
+            docker("volume", "rm", stale_audit_volume)
 
 
 def verify_nikon_cfa(source):

@@ -11,17 +11,7 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
     public void Initialize()
     {
         using var existing = OpenRead();
-        var options = new EnumerationOptions
-        {
-            RecurseSubdirectories = true,
-            AttributesToSkip = FileAttributes.ReparsePoint,
-            IgnoreInaccessible = false,
-        };
-        // The archive-side receipts survive a lost audit volume. Do not initialize
-        // an empty provenance history for an archive already known to have one.
-        if (existing is null && Directory.EnumerateDirectories(configuration["ARCHIVE_ROOT"] ?? "/archive",
-                RawArchiveDirectory.ProvenanceDirectory, options).Any())
-            throw new IOException("Der DNG-Herkunftsspeicher fehlt. Bitte das zugehörige Audit-Volume wiederherstellen.");
+        CheckProvenanceHistory(existing);
         audit.CheckWritable();
         using var connection = audit.Open(SqliteOpenMode.ReadWrite);
         using var command = connection.CreateCommand();
@@ -47,6 +37,9 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
                 PRIMARY KEY (file_id, sha256)
             );
             CREATE INDEX IF NOT EXISTS raw_protected_hash ON raw_protected(sha256);
+            CREATE TABLE IF NOT EXISTS raw_path_receipts (
+                id TEXT PRIMARY KEY NOT NULL
+            );
             """;
         command.ExecuteNonQuery();
     }
@@ -154,6 +147,7 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM raw_protected WHERE file_id = $id OR sha256 = $hash)";
         var identity = command?.Parameters.Add("$id", SqliteType.Text);
         var hash = command?.Parameters.Add("$hash", SqliteType.Text);
+        var checkedHistory = false;
         foreach (var entry in entries)
         {
             var path = entry.SourcePath;
@@ -173,14 +167,19 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
                     hash!.Value = Convert.ToHexString(SHA256.HashData(file));
                     registered = (long)command.ExecuteScalar()! != 0;
                 }
-                if (!registered && command is null && entry.DestinationPath is null)
-                    throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
+                if (!registered && entry.DestinationPath is null && !checkedHistory)
+                {
+                    if (connection is null)
+                        throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
+                    CheckProvenanceHistory(connection);
+                    checkedHistory = true;
+                }
                 if (directory is not null && original != directory.Find(name))
                     throw new IOException("Die DNG-Datei hat sich während der Prüfung geändert.");
                 if (registered)
                     protectedPaths.Add(path);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is (IOException or UnauthorizedAccessException) and not RawProvenanceUnavailable)
             {
                 throw new RawProvenanceUnavailable(
                     $"Die Herkunft von '{Path.GetFileName(path)}' konnte nicht geprüft werden. Es wurde keine Datei geändert.", ex);
@@ -197,11 +196,59 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
             && entry.SourcePath != entry.DestinationPath && protectedPaths.Contains(entry.SourcePath)).ToArray();
         if (destinations.Length == 0)
             return;
+        using var connection = OpenRead();
+        if (connection is null)
+            throw MissingProvenanceHistory();
+        CheckProvenanceHistory(connection);
         using var directory = RawArchiveDirectory.Open(directoryPath, requestExclusive: false);
         // Keep the source receipt too: a crash can leave the file under either name.
         foreach (var entry in destinations)
-            directory.ProtectDngPath(Path.GetFileName(entry.DestinationPath!));
+            ProtectDngPath(directory, Path.GetFileName(entry.DestinationPath!));
     }
+
+    internal void ProtectDngPath(RawArchiveDirectory directory, string name) =>
+        directory.ProtectDngPath(name, RegisterPathReceipt);
+
+    private void RegisterPathReceipt(string receipt)
+    {
+        using var connection = audit.Open(SqliteOpenMode.ReadWrite);
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO raw_path_receipts(id) VALUES ($id)";
+        command.Parameters.AddWithValue("$id", receipt);
+        command.ExecuteNonQuery();
+    }
+
+    private void CheckProvenanceHistory(SqliteConnection? connection)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        var archiveRoot = configuration["ARCHIVE_ROOT"] ?? "/archive";
+        using var check = connection?.CreateCommand();
+        var id = check?.Parameters.Add("$id", SqliteType.Text);
+        if (check is not null)
+            check.CommandText = "SELECT EXISTS(SELECT 1 FROM raw_path_receipts WHERE id = $id)";
+        foreach (var path in Directory.EnumerateDirectories(archiveRoot, RawArchiveDirectory.ProvenanceDirectory, options))
+        {
+            if (check is null)
+                throw MissingProvenanceHistory();
+            foreach (var receipt in Directory.EnumerateFileSystemEntries(path))
+            {
+                var extension = Path.GetExtension(receipt);
+                if (!extension.StartsWith('.') || !Guid.TryParseExact(extension.AsSpan(1), "N", out _))
+                    throw MissingProvenanceHistory();
+                id!.Value = Path.GetFileName(receipt);
+                if ((long)check.ExecuteScalar()! == 0)
+                    throw MissingProvenanceHistory();
+            }
+        }
+    }
+
+    private static RawProvenanceUnavailable MissingProvenanceHistory() =>
+        new("Der DNG-Herkunftsspeicher passt nicht zum Archiv. Bitte das zugehörige Audit-Volume wiederherstellen.");
 
     private SqliteConnection? OpenRead()
     {
@@ -263,4 +310,4 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
     }
 }
 
-internal sealed class RawProvenanceUnavailable(string message, Exception cause) : IOException(message, cause);
+internal sealed class RawProvenanceUnavailable(string message, Exception? cause = null) : IOException(message, cause);
