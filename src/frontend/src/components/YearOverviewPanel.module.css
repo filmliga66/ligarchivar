@@ -42,6 +42,8 @@
 
 .error {
   color: var(--color-error);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .tableScroll {

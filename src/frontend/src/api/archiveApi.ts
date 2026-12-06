@@ -39,6 +39,33 @@ export class UnauthorizedError extends ApiError {
 
 // ── Fetch helper ──────────────────────────────────────────────────────────────
 
+interface ApiErrorBody {
+  message?: string;
+  title?: string;
+  detail?: string;
+  errors?: Record<string, string[]>;
+  rename?: RenameSummaryDto;
+}
+
+async function readApiError(response: Response): Promise<ApiErrorBody> {
+  const text = (await response.text().catch(() => '')).trim();
+  if (!text || response.headers.get('content-type')?.includes('text/html')) {
+    return {};
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { message: text };
+  }
+
+  if (typeof body === 'string') {
+    return { message: body };
+  }
+  return body !== null && typeof body === 'object' ? body as ApiErrorBody : {};
+}
+
 async function apiFetch<T>(
   path: string,
   options?: RequestInit,
@@ -56,33 +83,16 @@ async function apiFetch<T>(
     throw new UnauthorizedError();
   }
 
-  if (res.status === 409) {
-    let message = 'A rename operation is already in progress.';
-    try {
-      const body = await res.json() as { message?: string };
-      if (body.message) message = body.message;
-    } catch {
-      // ignore parse errors
-    }
-    throw new ConflictError(message);
-  }
-
   if (!res.ok) {
-    let message = `Request failed with status ${res.status}`;
-    let rename: RenameSummaryDto | undefined;
-    try {
-      const body = await res.json() as { message?: string; rename?: RenameSummaryDto };
-      if (body.message) message = body.message;
-      rename = body.rename;
-    } catch {
-      try {
-        const text = await res.text();
-        if (text) message = text;
-      } catch {
-        // ignore
-      }
+    const body = await readApiError(res);
+    const validationErrors = Object.entries(body.errors ?? {}).flatMap(([field, messages]) =>
+      Array.isArray(messages) ? messages.map(message => field ? `${field}: ${message}` : message) : []);
+    const message = [body.message || body.title, body.detail, ...validationErrors].filter(Boolean).join('\n');
+
+    if (res.status === 409) {
+      throw new ConflictError(message || 'A rename operation is already in progress.');
     }
-    throw new ApiError(res.status, message, rename);
+    throw new ApiError(res.status, message || `Request failed with status ${res.status}`, body.rename);
   }
 
   // 204 No Content, or 200 with an empty body (e.g. login/logout returning Ok())

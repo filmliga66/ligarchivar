@@ -51,6 +51,10 @@ test('only the separate overview action starts a fresh report and keeps the tree
 });
 
 test('video scans without a percentage, shows checked files, and cancels on action or navigation', async ({ page }) => {
+  await page.evaluate(() => {
+    // On non-localhost HTTP, browsers expose getRandomValues but not randomUUID.
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined });
+  });
   let status: VideoOverviewStatus = { state: 'scanning' };
   const started: string[] = [];
   const cancelled: string[] = [];
@@ -72,6 +76,7 @@ test('video scans without a percentage, shows checked files, and cancels on acti
   const openVideo = page.getByRole('button', { name: 'Jahresübersicht Video 2022' });
   await openVideo.click();
   await expect(page.getByText('Archiv wird durchsucht …')).toBeVisible();
+  await expect.poll(() => started[0] ?? '').toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   await expect(page.getByRole('progressbar')).toHaveCount(0);
 
   status = { state: 'probing', checkedFiles: 37, totalFiles: 120 };
@@ -88,6 +93,52 @@ test('video scans without a percentage, shows checked files, and cancels on acti
   await expect(page.getByRole('heading', { name: 'Jahresübersicht Digitalfoto 2022' })).toBeVisible();
   await expect.poll(() => cancelled).toEqual(started);
   expect(started).toHaveLength(2);
+});
+
+test('the overview displays ASP.NET validation errors from the video start request', async ({ page }) => {
+  const reason = 'The JSON value could not be converted to System.Guid.';
+  await page.route(`${api}/video`, route => route.fulfill({
+    status: 400,
+    contentType: 'application/problem+json',
+    body: JSON.stringify({
+      title: 'One or more validation errors occurred.',
+      errors: { '$.jobId': [reason] },
+    }),
+  }));
+  await page.route(`${api}/video/*`, route => route.fulfill({ status: 204 }));
+
+  await page.getByText('Video', { exact: true }).click();
+  await page.getByRole('button', { name: 'Jahresübersicht Video 2022' }).click();
+  await expect(page.getByRole('alert')).toContainText(`$.jobId: ${reason}`);
+});
+
+test('the overview displays diagnostics from a failed video job', async ({ page }) => {
+  const message = 'Die Videoübersicht konnte nicht erstellt werden.';
+  const detail = 'An error occurred trying to start process /missing/ffprobe.';
+  await page.route(`${api}/video`, route => route.fulfill({
+    status: 202, json: { id: route.request().postDataJSON().jobId },
+  }));
+  await page.route(`${api}/video/*`, route => route.fulfill({
+    json: { state: 'failed', message, detail } satisfies VideoOverviewStatus,
+  }));
+
+  await page.getByText('Video', { exact: true }).click();
+  await page.getByRole('button', { name: 'Jahresübersicht Video 2022' }).click();
+  await expect(page.getByRole('alert')).toContainText(message);
+  await expect(page.getByRole('alert')).toContainText(detail);
+});
+
+test('the overview displays the backend message and detail from a photo scan failure', async ({ page }) => {
+  const message = 'Die Fotoübersicht konnte nicht erstellt werden.';
+  const detail = 'Access to the path /archive/Digitalfoto/2022 is denied.';
+  await page.route(`${api}/photos?year=2022`, route => route.fulfill({
+    status: 500, json: { message, detail },
+  }));
+
+  await page.getByText('Digitalfoto', { exact: true }).click();
+  await page.getByRole('button', { name: 'Jahresübersicht Digitalfoto 2022' }).click();
+  await expect(page.getByRole('alert')).toContainText(message);
+  await expect(page.getByRole('alert')).toContainText(detail);
 });
 
 test('the real clipboard contains TSV and an Excel table with numeric elapsed times', async ({ page, context }) => {

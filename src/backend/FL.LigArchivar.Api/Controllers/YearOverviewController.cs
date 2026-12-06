@@ -26,7 +26,7 @@ public sealed class YearOverviewController(YearOverviewService overview, VideoOv
         {
             logger.LogError(ex, "Could not read the photo overview for archive year {Year}.", year);
             return StatusCode(StatusCodes.Status500InternalServerError,
-                new { message = "Die Fotoübersicht konnte nicht erstellt werden." });
+                new { message = "Die Fotoübersicht konnte nicht erstellt werden.", detail = ex.Message });
         }
     }
 

@@ -141,6 +141,21 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedVideoJobIncludesTheProbeError()
+    {
+        CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Fest", "video.mp4");
+        var missingProbe = Path.Combine(_root.FullName, "missing-ffprobe");
+        await using var factory = CreateFactory(missingProbe);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+
+        status.Message.Should().Be("Die Videoübersicht konnte nicht erstellt werden.");
+        status.Detail.Should().Contain(missingProbe);
+    }
+
+    [Fact]
     public async Task VideoJobStatusResultAndCancellationArePrivateToTheRequestingAccount()
     {
         CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Empty");

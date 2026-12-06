@@ -10,4 +10,4 @@ public sealed record VideoOverviewRowDto(string Club, DateOnly Date, string Even
 public sealed record StartVideoOverviewDto(string Year, Guid JobId);
 
 public sealed record VideoOverviewStatusDto(string State, int CheckedFiles = 0, int TotalFiles = 0,
-    YearOverviewDto<VideoOverviewRowDto>? Overview = null, string? Message = null);
+    YearOverviewDto<VideoOverviewRowDto>? Overview = null, string? Message = null, string? Detail = null);

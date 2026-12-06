@@ -87,7 +87,12 @@ public sealed class VideoOverviewJobs(YearOverviewService overview, ILogger<Vide
             lock (_gate)
             {
                 if (CanPublish(job))
-                    SetFinalStatus(job, job.Status with { State = "failed", Message = "Die Videoübersicht konnte nicht erstellt werden." });
+                    SetFinalStatus(job, job.Status with
+                    {
+                        State = "failed",
+                        Message = "Die Videoübersicht konnte nicht erstellt werden.",
+                        Detail = ex.Message,
+                    });
             }
         }
     }
