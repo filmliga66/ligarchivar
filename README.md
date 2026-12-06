@@ -203,12 +203,17 @@ directories after a crash can contain temporary copies; inspect them with the
 service stopped and keep the original and the audit history when reconciling.
 
 Generated DNGs carry a marker in the file itself and a record in the local
-audit database. The marker survives ordinary file copies and renames without
-extended attributes. LigArchivar blocks a rename that would delete a DNG
-whose provenance cannot be checked. Without the RAW provenance tables, an
-unmarked DNG is ineligible for deletion even if a separate rename audit can be
-written. Back up and restore the audit volume alongside the archive,
-particularly if external software may rewrite DNGs.
+audit database. The marker survives ordinary file copies without extended
+attributes. On Linux, LigArchivar also stores protected names in a private
+`.ligarchivar-raw-provenance` directory inside the event, including new names
+from LigArchivar's own renames. This protects a known path even if external
+software replaces the DNG and drops its marker. Previously protected names
+remain reserved because a file at one of those names may be a rewritten copy.
+
+LigArchivar blocks deletion of DNGs whose provenance cannot be checked. An
+archive with protected paths cannot start new RAW jobs with an empty audit
+volume. Back up the audit volume along with the archive, including the hidden
+provenance directories, and restore them together.
 
 ---
 

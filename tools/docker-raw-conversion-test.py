@@ -32,11 +32,15 @@ def in_container(container, *args):
     return docker("exec", container, *args)
 
 
-def api(container, method, endpoint, payload=None):
-    args = ["curl", "-fsS", "--max-time", "25", "-b", cookies, "-c", cookies, "-X", method]
+def api(container, method, endpoint, payload=None, expected_status=None):
+    status_args = ["-fsS"] if expected_status is None else ["-sS", "-w", "\n%{http_code}"]
+    args = ["curl", *status_args, "--max-time", "25", "-b", cookies, "-c", cookies, "-X", method]
     if payload is not None:
         args += ["-H", "Content-Type: application/json", "--data", json.dumps(payload)]
     response = in_container(container, *args, local_url + endpoint)
+    if expected_status is not None:
+        response, status = response.rsplit(b"\n", 1)
+        require(int(status) == expected_status, f"Unexpected HTTP {status.decode()}: {response!r}")
     return json.loads(response) if response else None
 
 
@@ -235,6 +239,38 @@ def verify_rename_protection(container):
     in_container(container, "test", "-f", renamed_dng)
 
 
+def rewrite_without_marker(container, path):
+    marker = b"\0LigArchivar:VerifiedRawReplacement:1\0"
+    original = in_container(container, "cat", path)
+    require(original.endswith(marker), "Expected an embedded replacement marker")
+    rewritten = original[:-len(marker)]
+    inode = in_container(container, "stat", "-c", "%d:%i", path)
+    # Emulate an external save via a replacement inode, without altering the TIFF payload.
+    docker("exec", "-i", container, "sh", "-ec",
+           'file=$(mktemp "$1.rewrite.XXXXXX"); cat >"$file"; chmod 644 "$file"; mv -f "$file" "$1"',
+           "sh", path, input=rewritten)
+    require(in_container(container, "stat", "-c", "%d:%i", path) != inode, "Expected a new inode after external write")
+    return rewritten
+
+
+def verify_lost_provenance(container, rename_url, copied):
+    rename = api(container, "POST", rename_url, {"startNumber": 1})
+    require(rename["rename"]["deleted"] == 0, "Restored DNG was eligible for deletion without the old database")
+    rewritten = rewrite_without_marker(container, copied)
+    response = api(container, "POST", rename_url, {"startNumber": 1}, expected_status=503)
+    require("Restore.dng" in json.dumps(response), f"Unmarked DNG was not protected: {response}")
+    other_event = event.rsplit("/", 1)[0] + "/A_2022-01-03_Other"
+    other_dir = "/archive/" + other_event
+    in_container(container, "install", "-d", "-m", "0755", "-o", uid, "-g", uid, other_dir)
+    docker("exec", "--user", f"{uid}:{uid}", container, "touch", other_dir + "/new.CR2")
+    arguments = "?" + urlencode({"path": other_event})
+    preview = api(container, "GET", "/api/events/raw/preview" + arguments)
+    api(container, "POST", "/api/events/raw" + arguments, {"confirmationToken": preview["confirmationToken"]},
+        expected_status=503)
+    api(container, "POST", rename_url, {"startNumber": 1}, expected_status=503)
+    require(in_container(container, "cat", copied) == rewritten, "The unmarked replacement was altered")
+
+
 def test_installation(source, exclusive, can_replace, damage=None, audit_failure=None,
                       profile="1.4", expected_version=(1, 4, 0, 0)):
     archive_volume = docker("volume", "create").decode().strip()
@@ -280,27 +316,16 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
             renamed = f"{directory}/A_2022-01-02_001_bearbeitet.dng"
             copied = f"{directory}/Restore.dng"
             in_container(container, "cp", "--no-preserve=all", renamed, copied)
+            rename_url = "/api/events/rename?" + urlencode({"path": event})
+            rewritten = rewrite_without_marker(container, renamed)
+            rename = api(container, "POST", rename_url, {"startNumber": 1})
+            require(rename["rename"]["deleted"] == 0 and in_container(container, "cat", renamed) == rewritten,
+                    "The known DNG path lost its protection after an external rewrite")
             docker("rm", "-f", container)
             container = None
             empty_audit_volume = docker("volume", "create").decode().strip()
             container = start(archive_volume, empty_audit_volume, exclusive)
-            rename = api(container, "POST", "/api/events/rename?" + urlencode({"path": event}), {"startNumber": 1})
-            require(rename["rename"]["deleted"] == 0, "Restored DNG was eligible for deletion without the old database")
-            in_container(container, "test", "-f", copied)
-            # Model an external metadata rewrite that leaves a readable DNG but drops
-            # the unreferenced trailer. The copied image has no provenance database.
-            marker = b"\0LigArchivar:VerifiedRawReplacement:1\0"
-            original_dng = in_container(container, "cat", copied)
-            require(original_dng.endswith(marker), "Expected an embedded replacement marker")
-            in_container(container, "truncate", "-s", f"-{len(marker)}", copied)
-            response = in_container(container, "curl", "-sS", "--max-time", "25", "-b", cookies,
-                                    "-w", "\n%{http_code}", "-H", "Content-Type: application/json",
-                                    "--data", '{"startNumber":1}',
-                                    local_url + "/api/events/rename?" + urlencode({"path": event}))
-            body, status = response.rsplit(b"\n", 1)
-            require(status == b"503" and b"Restore.dng" in body, f"Unmarked DNG was not protected: {response!r}")
-            require(in_container(container, "cat", copied) == original_dng[:-len(marker)],
-                    "The unmarked replacement was altered")
+            verify_lost_provenance(container, rename_url, copied)
     except Exception:
         if container:
             subprocess.run(["docker", "logs", container], check=False)

@@ -110,13 +110,9 @@ public sealed class ArchiveService : IDisposable
             var plan = startNumber is int number
                 ? eventDir.PlanRename(number, fileOrder)
                 : eventDir.PlanRenameByDateTime();
+            var protectedDngs = _rawStore.FindProtectedDngs(eventDir.Directory.FullName, plan, _fileSystem is FileSystem);
             if (plan.HasDeletions)
-            {
-                var deletions = plan.Entries.Where(entry => entry.DestinationPath is null)
-                    .Select(entry => entry.SourcePath).ToArray();
-                plan = plan.PreserveFiles(_rawStore.ProtectedDeletions(eventDir.Directory.FullName, deletions,
-                    _fileSystem is FileSystem));
-            }
+                plan = plan.PreserveFiles(protectedDngs);
             var confirmed = false;
             if (plan.HasDeletions)
             {
@@ -139,7 +135,8 @@ public sealed class ArchiveService : IDisposable
                     "Der Umbenennungsplan hat sich geändert. Bitte die Aktion neu starten.");
             }
 
-            return ExecuteRename(eventDir, path, plan, confirmed, account, startNumber.HasValue ? "sequential" : "date");
+            return ExecuteRename(eventDir, path, plan, protectedDngs, confirmed, account,
+                startNumber.HasValue ? "sequential" : "date");
         }
         catch (RenameException ex)
         {
@@ -169,8 +166,8 @@ public sealed class ArchiveService : IDisposable
         }
     }
 
-    private RenameOutcome ExecuteRename(EventDirectory eventDir, string path, RenamePlan plan, bool confirmed,
-        string account, string mode)
+    private RenameOutcome ExecuteRename(EventDirectory eventDir, string path, RenamePlan plan,
+        HashSet<string> protectedDngs, bool confirmed, string account, string mode)
     {
         if (!plan.Entries.Any(entry => entry.SourcePath != entry.DestinationPath))
             return new RenameCompleted(MapToEventDetail(eventDir, path) with { Rename = new(null, 0, 0, 0) });
@@ -186,6 +183,7 @@ public sealed class ArchiveService : IDisposable
             return new RenameFailure(StatusCodes.Status503ServiceUnavailable,
                 "Das Protokoll ist nicht beschreibbar. Es wurde keine Datei geändert.");
         }
+        _rawStore.ProtectRenameDestinations(eventDir.Directory.FullName, plan, protectedDngs);
 
         var renamed = 0;
         var deleted = 0;

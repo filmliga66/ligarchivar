@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace FL.LigArchivar.Api.Services;
@@ -9,6 +10,7 @@ namespace FL.LigArchivar.Api.Services;
 // subsequently opening it by name would allow an ancestor to change between the two.
 internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive) : IDisposable
 {
+    public const string ProvenanceDirectory = ".ligarchivar-raw-provenance";
     private const int CurrentDirectory = -100;
     private static readonly int DirectoryFlag = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000 : 0x10000;
     private static readonly int NoFollow = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x8000 : 0x20000;
@@ -65,6 +67,30 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
         directory.Dispose();
         throw new IOException("Das temporäre Verzeichnis ist nicht privat oder liegt auf einem anderen Dateisystem.");
     }
+
+    public bool HasDngPathProtection(string name)
+    {
+        if (Find(ProvenanceDirectory) is null)
+            return false;
+        using var protection = OpenWorkspace(ProvenanceDirectory);
+        return protection.Find(DngPathKey(name)) is not null;
+    }
+
+    public void ProtectDngPath(string name)
+    {
+        using var protection = Find(ProvenanceDirectory) is null
+            ? CreateWorkspace(ProvenanceDirectory) : OpenWorkspace(ProvenanceDirectory);
+        var key = DngPathKey(name);
+        using var receipt = protection.Find(key) is null
+            ? new FileStream(Path.Combine(protection.OpenPath, key), FileMode.CreateNew, FileAccess.Write, FileShare.None)
+            : protection.OpenRegularFile(key, out _);
+        SyncFile(receipt);
+        protection.Flush();
+        Flush();
+    }
+
+    private static string DngPathKey(string name) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.ToUpperInvariant())));
 
     public RawFileIdentity? Find(string name)
     {

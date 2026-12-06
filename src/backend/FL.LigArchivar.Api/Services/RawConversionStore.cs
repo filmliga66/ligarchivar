@@ -1,14 +1,27 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using FL.LigArchivar.Api.Models;
+using FL.LigArchivar.Core.Data;
 using Microsoft.Data.Sqlite;
 
 namespace FL.LigArchivar.Api.Services;
 
-public sealed class RawConversionStore(RenameAuditStore audit)
+public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration configuration)
 {
     public void Initialize()
     {
+        using var existing = OpenRead();
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        // The archive-side receipts survive a lost audit volume. Do not initialize
+        // an empty provenance history for an archive already known to have one.
+        if (existing is null && Directory.EnumerateDirectories(configuration["ARCHIVE_ROOT"] ?? "/archive",
+                RawArchiveDirectory.ProvenanceDirectory, options).Any())
+            throw new IOException("Der DNG-Herkunftsspeicher fehlt. Bitte das zugehörige Audit-Volume wiederherstellen.");
         audit.CheckWritable();
         using var connection = audit.Open(SqliteOpenMode.ReadWrite);
         using var command = connection.CreateCommand();
@@ -123,12 +136,16 @@ public sealed class RawConversionStore(RenameAuditStore audit)
         return rows.Read() ? ReadJob(connection, rows) : null;
     }
 
-    internal HashSet<string> ProtectedDeletions(string directoryPath, string[] paths, bool physicalFiles)
+    internal HashSet<string> FindProtectedDngs(string directoryPath, RenamePlan plan, bool physicalFiles)
     {
-        using var connection = OpenRead();
         var protectedPaths = new HashSet<string>(StringComparer.Ordinal);
         if (!physicalFiles)
             return protectedPaths;
+        var entries = plan.Entries.Where(entry => entry.SourcePath != entry.DestinationPath
+            && Path.GetExtension(entry.SourcePath).Equals(".dng", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (entries.Length == 0)
+            return protectedPaths;
+        using var connection = OpenRead();
         using var directory = OperatingSystem.IsLinux()
             ? RawArchiveDirectory.Open(directoryPath, requestExclusive: false)
             : null;
@@ -137,8 +154,9 @@ public sealed class RawConversionStore(RenameAuditStore audit)
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM raw_protected WHERE file_id = $id OR sha256 = $hash)";
         var identity = command?.Parameters.Add("$id", SqliteType.Text);
         var hash = command?.Parameters.Add("$hash", SqliteType.Text);
-        foreach (var path in paths)
+        foreach (var entry in entries)
         {
+            var path = entry.SourcePath;
             try
             {
                 var name = Path.GetFileName(path);
@@ -148,15 +166,15 @@ public sealed class RawConversionStore(RenameAuditStore audit)
                 using var file = directory is null
                     ? File.OpenRead(path)
                     : directory.OpenRegularFile(name, out original);
-                var registered = RawReplacementMarker.IsPresent(file);
-                if (!registered)
+                var registered = directory?.HasDngPathProtection(name) == true || RawReplacementMarker.IsPresent(file);
+                if (!registered && command is not null)
                 {
-                    if (command is null)
-                        throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
                     identity!.Value = (object?)original?.FileId ?? DBNull.Value;
                     hash!.Value = Convert.ToHexString(SHA256.HashData(file));
                     registered = (long)command.ExecuteScalar()! != 0;
                 }
+                if (!registered && command is null && entry.DestinationPath is null)
+                    throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
                 if (directory is not null && original != directory.Find(name))
                     throw new IOException("Die DNG-Datei hat sich während der Prüfung geändert.");
                 if (registered)
@@ -169,6 +187,20 @@ public sealed class RawConversionStore(RenameAuditStore audit)
             }
         }
         return protectedPaths;
+    }
+
+    internal void ProtectRenameDestinations(string directoryPath, RenamePlan plan, HashSet<string> protectedPaths)
+    {
+        if (!OperatingSystem.IsLinux() || protectedPaths.Count == 0)
+            return;
+        var destinations = plan.Entries.Where(entry => entry.DestinationPath is not null
+            && entry.SourcePath != entry.DestinationPath && protectedPaths.Contains(entry.SourcePath)).ToArray();
+        if (destinations.Length == 0)
+            return;
+        using var directory = RawArchiveDirectory.Open(directoryPath, requestExclusive: false);
+        // Keep the source receipt too: a crash can leave the file under either name.
+        foreach (var entry in destinations)
+            directory.ProtectDngPath(Path.GetFileName(entry.DestinationPath!));
     }
 
     private SqliteConnection? OpenRead()
