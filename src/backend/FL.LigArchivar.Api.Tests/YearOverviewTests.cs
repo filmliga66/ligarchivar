@@ -39,10 +39,10 @@ public sealed class YearOverviewTests : IDisposable
         var result = await client.GetFromJsonAsync<YearOverviewDto<PhotoOverviewRowDto>>(PhotoUrl);
         result!.InvalidEvents.Should().Be(5);
         result.Rows.Should().Equal(
-            new PhotoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 2), "Paired", 1),
-            new PhotoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 2), "RawOnly", 0),
-            new PhotoOverviewRowDto("A-Albverein", new DateOnly(2022, 2, 1), "Edited", 2),
-            new PhotoOverviewRowDto("M-Musikverein", new DateOnly(2022, 1, 1), "Empty", 0));
+            new PhotoOverviewRowDto("A-Albverein", "2022-01-02", "Paired", 1),
+            new PhotoOverviewRowDto("A-Albverein", "2022-01-02", "RawOnly", 0),
+            new PhotoOverviewRowDto("A-Albverein", "2022-02-01", "Edited", 2),
+            new PhotoOverviewRowDto("M-Musikverein", "2022-01-01", "Empty", 0));
 
         File.Delete(Path.Combine(paired, "first.JPG"));
         File.WriteAllText(Path.Combine(paired, "replacement.jpeg"), "");
@@ -52,11 +52,29 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task PhotosIncludeUnknownMonthsAndKeepTheArchiveDate()
+    {
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-01-01_KnownDate");
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-00-15_KnownDay", "photo.jpg");
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-00-00_YearOnly", "photo.jpeg");
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-13-01_InvalidMonth", "ignored.jpg");
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        var result = await client.GetFromJsonAsync<YearOverviewDto<PhotoOverviewRowDto>>(PhotoUrl);
+        result!.InvalidEvents.Should().Be(1);
+        result.Rows.Should().Equal(
+            new PhotoOverviewRowDto("A-Albverein", "2022-00-00", "YearOnly", 1),
+            new PhotoOverviewRowDto("A-Albverein", "2022-00-15", "KnownDay", 1),
+            new PhotoOverviewRowDto("A-Albverein", "2022-01-01", "KnownDate", 0));
+    }
+
+    [Fact]
     public async Task VideosSumBeforeRoundingAndMarkMissingDurationsWithoutPartialTotals()
     {
         var complete = CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Complete", "companion.xmp");
         var incomplete = CreateEvent("Video/2022/A-Albverein/A_2022-01-02_Incomplete", "broken.MOV", "raw.dng");
-        CreateEvent("Video/2022/A-Albverein/A_2022-01-03_Empty");
+        CreateEvent("Video/2022/A-Albverein/A_2022-00-00_Empty");
         CreateEvent("Video/2022/A-Albverein/A_2022-04-31_Invalid", "ignored.mp4");
         CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Complete/nested", "ignored.mp4");
         await CreateVideoAsync(Path.Combine(complete, "first.MP4"), "0.6");
@@ -72,16 +90,16 @@ public sealed class YearOverviewTests : IDisposable
         result.TotalFiles.Should().Be(4);
         result.Overview!.InvalidEvents.Should().Be(1);
         result.Overview.Rows.Should().Equal(
-            new VideoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 1), "Complete", 1, 2, 0),
-            new VideoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 2), "Incomplete", null, 2, 1),
-            new VideoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 3), "Empty", 0, 0, 0));
+            new VideoOverviewRowDto("A-Albverein", "2022-00-00", "Empty", 0, 0, 0),
+            new VideoOverviewRowDto("A-Albverein", "2022-01-01", "Complete", 1, 2, 0),
+            new VideoOverviewRowDto("A-Albverein", "2022-01-02", "Incomplete", null, 2, 1));
 
         await CreateVideoAsync(Path.Combine(complete, "first.MP4"), "2.0");
         File.Delete(Path.Combine(incomplete, "broken.MOV"));
         var freshId = await StartAsync(client, "2022");
         var fresh = await WaitForStatusAsync(client, freshId, status => status.State is "completed" or "failed");
         fresh.State.Should().Be("completed", fresh.Message);
-        fresh.Overview!.Rows.Select(row => row.DurationSeconds).Should().Equal(3L, 1L, 0L);
+        fresh.Overview!.Rows.Select(row => row.DurationSeconds).Should().Equal(0L, 3L, 1L);
     }
 
     [Fact]
@@ -137,7 +155,7 @@ public sealed class YearOverviewTests : IDisposable
         result.State.Should().Be("completed", result.Message);
         result.CheckedFiles.Should().Be(1);
         result.Overview!.Rows.Should().ContainSingle()
-            .Which.Should().Be(new VideoOverviewRowDto("A-Albverein", new DateOnly(2022, 1, 1), "Slow", null, 1, 1));
+            .Which.Should().Be(new VideoOverviewRowDto("A-Albverein", "2022-01-01", "Slow", null, 1, 1));
         StartedProcesses(path).Should().ContainSingle().Which.Should().Match(pid => !Directory.Exists($"/proc/{pid}"));
     }
 

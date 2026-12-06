@@ -7,6 +7,9 @@ Runs as a single Docker container; the archive directory is mounted as a volume.
 
 - Browse the 5-level archive hierarchy (Asset → Year → Club → Event → Files)
 - Open **Jahresübersicht** next to a Digitalfoto or Video year for a fresh overview with one row per event. Copy it using **Für Excel kopieren**.
+- An unknown event month stays `00` in folder and file names. The year overview
+  and its Excel copy show `2022 (Monat unbekannt)`, or
+  `2022 (Monat unbekannt, Tag: 15)` when the name specifies a day.
 - Validity color-coding — invalid paths are highlighted in red
 - Sequential rename: renumber files starting from a given number
 - Date-time rename: rename files using their `LastWriteTimeUtc`

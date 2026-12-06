@@ -79,8 +79,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
                 cancellationToken.ThrowIfCancellationRequested();
                 if (child is not EventDirectory { IsValid: true } entry
                     || entry.Name != entry.FilePrefix + entry.EventName
-                    || !DateOnly.TryParseExact($"{entry.Year}-{entry.Month}-{entry.Day}", "yyyy-MM-dd",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                    || !TryGetOverviewDate(entry, out var date))
                 {
                     invalidEvents++;
                     continue;
@@ -98,8 +97,15 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return (events.OrderBy(entry => entry.Club, NameOrder).ThenBy(entry => entry.Date)
+        return (events.OrderBy(entry => entry.Club, NameOrder).ThenBy(entry => entry.Date, StringComparer.Ordinal)
             .ThenBy(entry => entry.Name, NameOrder).ToArray(), invalidEvents);
+    }
+
+    private static bool TryGetOverviewDate(EventDirectory entry, out string date)
+    {
+        date = $"{entry.Year}-{entry.Month}-{entry.Day}";
+        return entry.Month == "00" || DateOnly.TryParseExact(date, "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
     }
 
     private bool DirectoryExistsForScan(string path)
@@ -122,5 +128,5 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
         return false;
     }
 
-    private sealed record OverviewEvent(string Club, DateOnly Date, string Name, string[] Files);
+    private sealed record OverviewEvent(string Club, string Date, string Name, string[] Files);
 }

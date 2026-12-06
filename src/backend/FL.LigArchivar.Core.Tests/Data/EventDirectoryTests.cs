@@ -391,6 +391,62 @@ public class EventDirectoryTests
         eventDir.EventName.Should().Be("Maiwanderung");
     }
 
+    [Theory]
+    [InlineData("00")]
+    [InlineData("01")]
+    [InlineData("02")]
+    [InlineData("03")]
+    [InlineData("04")]
+    [InlineData("05")]
+    [InlineData("06")]
+    [InlineData("07")]
+    [InlineData("08")]
+    [InlineData("09")]
+    [InlineData("10")]
+    [InlineData("11")]
+    [InlineData("12")]
+    public void TryCreate_AcceptsArchiveMonthsInEventAndFileNames(string month)
+    {
+        var prefix = $"A_2018-{month}-01_";
+        var eventPath = $"Digitalfoto/2018/A-Albverein/{prefix}Event";
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"/archiv/{eventPath}/{prefix}001.jpg"] = new("photo"),
+        }, "/archiv");
+
+        ArchiveRoot.TryCreate("/archiv", fs, out var root).Should().BeTrue();
+        var eventDir = root!.GetChild(eventPath).Should().BeOfType<EventDirectory>().Subject;
+        eventDir.IsValid.Should().BeTrue();
+        eventDir.Month.Should().Be(month);
+        eventDir.FilePrefix.Should().Be(prefix);
+
+        eventDir.LoadChildren();
+        var file = eventDir.Children.Should().ContainSingle().Which;
+        file.IsValid.Should().BeTrue();
+        file.Name.Should().Be(prefix + "001");
+    }
+
+    [Fact]
+    public void TryCreate_RejectsMonthThirteenInEventAndFileNames()
+    {
+        const string clubPath = "Digitalfoto/2018/A-Albverein";
+        const string invalidFolder = clubPath + "/A_2018-13-01_Event";
+        const string validFolder = clubPath + "/A_2018-00-01_Event";
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"/archiv/{invalidFolder}/A_2018-13-01_001.jpg"] = new("photo"),
+            [$"/archiv/{validFolder}/A_2018-13-01_001.jpg"] = new("photo"),
+        }, "/archiv");
+
+        ArchiveRoot.TryCreate("/archiv", fs, out var root).Should().BeTrue();
+        var club = root!.GetChild(clubPath);
+        EventDirectory.TryCreate(fs.DirectoryInfo.New("/archiv/" + invalidFolder), club, out _).Should().BeFalse();
+
+        var eventDir = root!.GetChild(validFolder).Should().BeOfType<EventDirectory>().Subject;
+        eventDir.LoadChildren();
+        eventDir.Children.Should().ContainSingle().Which.IsValid.Should().BeFalse();
+    }
+
     [Fact]
     public void TryCreate_ReturnsFalse_WhenRegexDoesNotMatch()
     {

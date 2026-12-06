@@ -2,9 +2,9 @@ namespace FL.LigArchivar.Api.Models;
 
 public sealed record YearOverviewDto<TRow>(TRow[] Rows, int InvalidEvents);
 
-public sealed record PhotoOverviewRowDto(string Club, DateOnly Date, string Event, int ImageCount);
+public sealed record PhotoOverviewRowDto(string Club, string Date, string Event, int ImageCount);
 
-public sealed record VideoOverviewRowDto(string Club, DateOnly Date, string Event,
+public sealed record VideoOverviewRowDto(string Club, string Date, string Event,
     long? DurationSeconds, int VideoCount, int MissingDurations);
 
 public sealed record StartVideoOverviewDto(string Year, Guid JobId);

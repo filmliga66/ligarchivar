@@ -55,6 +55,26 @@ test('only the separate overview action starts a fresh report and keeps the tree
   await expect(page.getByRole('cell').last()).toHaveText('2');
 });
 
+test('unknown months are labeled in the year overview and Excel copy', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.route(`${api}/photos?year=2022`, route => route.fulfill({
+    json: {
+      invalidEvents: 0,
+      rows: [
+        { club: 'A-Albverein', date: '2022-00-00', event: 'Nur das Jahr', imageCount: 1 },
+        { club: 'A-Albverein', date: '2022-00-15', event: 'Mit Tag', imageCount: 2 },
+      ],
+    },
+  }));
+  await openYearOverview(page, 'Digitalfoto');
+  const labels = ['2022 (Monat unbekannt)', '2022 (Monat unbekannt, Tag: 15)'];
+  await expect(page.locator('tbody td:nth-child(2)')).toHaveText(labels);
+  await page.getByRole('button', { name: 'Für Excel kopieren' }).click();
+  await expect(page.getByText('Für Excel kopiert.')).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.split(/\r?\n/).slice(1).map(row => row.split('\t')[1])).toEqual(labels);
+});
+
 test('video scans without a percentage, shows checked files, and cancels on action or navigation', async ({ page }) => {
   await page.evaluate(() => {
     // On non-localhost HTTP, browsers expose getRandomValues but not randomUUID.

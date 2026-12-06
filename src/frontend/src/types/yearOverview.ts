@@ -8,7 +8,7 @@ export interface OverviewSelection {
 
 interface OverviewRow {
   club: string;
-  date: string;
+  date: string; // Archive date (YYYY-MM-DD, with 00 for an unknown month)
   event: string;
 }
 
