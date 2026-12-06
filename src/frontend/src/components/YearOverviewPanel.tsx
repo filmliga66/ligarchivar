@@ -6,6 +6,15 @@ import styles from './YearOverviewPanel.module.css';
 
 type PanelStatus = VideoOverviewStatus | { state: 'photos'; overview: YearOverview<PhotoOverviewRow> };
 
+function createVideoJobId(): string {
+  // getRandomValues also works on HTTP installations. Set the UUID v4 version and variant.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 export function YearOverviewPanel({ selection, cancelRef }: {
   selection: OverviewSelection;
   cancelRef: RefObject<(() => Promise<void>) | null>;
@@ -16,10 +25,7 @@ export function YearOverviewPanel({ selection, cancelRef }: {
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
-    // getRandomValues is also available on HTTP installations.
-    const jobId = medium === 'Video'
-      ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
-      : null;
+    const jobId = medium === 'Video' ? createVideoJobId() : null;
     let finished = false;
     let cancellation: Promise<void> | undefined;
     let pollTimer: number | undefined;
@@ -100,7 +106,11 @@ export function YearOverviewPanel({ selection, cancelRef }: {
       )}
       {loading && <button className={styles.action} onClick={() => void cancelRef.current?.()}>Abbrechen</button>}
       {status.state === 'cancelled' && <p role="status">Auswertung abgebrochen.</p>}
-      {status.state === 'failed' && <p role="alert" className={styles.error}>{status.message}</p>}
+      {status.state === 'failed' && (
+        <p role="alert" className={styles.error}>
+          {status.detail ? `${status.message}\n${status.detail}` : status.message}
+        </p>
+      )}
       {(status.state === 'completed' || status.state === 'photos') && (
         <YearOverviewTable medium={medium} overview={status.overview} />
       )}

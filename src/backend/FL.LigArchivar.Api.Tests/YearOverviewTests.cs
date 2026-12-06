@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Abstractions;
+using System.IO.Abstractions.TestingHelpers;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -141,6 +142,85 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     [Fact]
+    public async Task MissingYearRetainsTheNotFoundMessage()
+    {
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        using var response = await client.GetAsync(PhotoUrl);
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var error = await response.Content.ReadFromJsonAsync<OverviewError>();
+        error!.Message.Should().Be("Das Archivjahr wurde nicht gefunden.");
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+        status.Message.Should().Be("Das Archivjahr wurde nicht gefunden.");
+        status.Detail.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(true, "Access to the archive year is denied.")]
+    [InlineData(false, "I/O error while checking the archive year.")]
+    public async Task FailedYearLookupReportsTheCauseInBothOverviews(bool accessDenied, string detail)
+    {
+        var failure = accessDenied ? (Exception)new UnauthorizedAccessException(detail) : new IOException(detail);
+        await using var factory = new ArchiveApiFactory(new FaultingYearFileSystem(failure));
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        using var response = await client.GetAsync(PhotoUrl);
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        var error = await response.Content.ReadFromJsonAsync<OverviewError>();
+        error.Should().Be(new OverviewError("Die Fotoübersicht konnte nicht erstellt werden.", detail));
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+        status.Message.Should().Be("Die Videoübersicht konnte nicht erstellt werden.");
+        status.Detail.Should().Be(detail);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileBlockingTheYearPathReportsTheCauseInBothOverviews(bool fileAtYearPath)
+    {
+        var yearSegment = fileAtYearPath ? "2022" : "";
+        var photoPath = Path.Combine(_root.FullName, "Digitalfoto", yearSegment);
+        var videoPath = Path.Combine(_root.FullName, "Video", yearSegment);
+        Directory.CreateDirectory(Path.GetDirectoryName(photoPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(videoPath)!);
+        File.WriteAllText(photoPath, "");
+        File.WriteAllText(videoPath, "");
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        using var response = await client.GetAsync(PhotoUrl);
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        var error = await response.Content.ReadFromJsonAsync<OverviewError>();
+        error.Should().Be(new OverviewError("Die Fotoübersicht konnte nicht erstellt werden.",
+            $"Der Archivpfad '{photoPath}' ist kein Verzeichnis."));
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+        status.Message.Should().Be("Die Videoübersicht konnte nicht erstellt werden.");
+        status.Detail.Should().Be($"Der Archivpfad '{videoPath}' ist kein Verzeichnis.");
+    }
+
+    [Fact]
+    public async Task FailedVideoJobIncludesTheProbeError()
+    {
+        CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Fest", "video.mp4");
+        var missingProbe = Path.Combine(_root.FullName, "missing-ffprobe");
+        await using var factory = CreateFactory(missingProbe);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        var id = await StartAsync(client, "2022");
+        var status = await WaitForStatusAsync(client, id, result => result.State == "failed");
+
+        status.Message.Should().Be("Die Videoübersicht konnte nicht erstellt werden.");
+        status.Detail.Should().Contain(missingProbe);
+    }
+
+    [Fact]
     public async Task VideoJobStatusResultAndCancellationArePrivateToTheRequestingAccount()
     {
         CreateEvent("Video/2022/A-Albverein/A_2022-01-01_Empty");
@@ -254,4 +334,17 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     public void Dispose() => _root.Delete(recursive: true);
+
+    private sealed record OverviewError(string Message, string? Detail);
+
+    private sealed class FaultingYearFileSystem(Exception failure) : MockFileSystem
+    {
+        public override IFile File => new FaultingYearFile(this, failure);
+
+        private sealed class FaultingYearFile(MockFileSystem fileSystem, Exception failure) : MockFile(fileSystem)
+        {
+            public override FileAttributes GetAttributes(string path) =>
+                fileSystem.Path.GetFileName(path) == "2022" ? throw failure : base.GetAttributes(path);
+        }
+    }
 }

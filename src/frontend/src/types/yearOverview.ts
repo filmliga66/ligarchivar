@@ -29,7 +29,7 @@ export interface YearOverview<TRow> {
 
 export type VideoOverviewStatus =
   | { state: 'scanning' | 'cancelled' }
-  | { state: 'failed'; message: string }
+  | { state: 'failed'; message: string; detail?: string | null }
   | ({ checkedFiles: number; totalFiles: number } & (
     { state: 'probing' } | { state: 'completed'; overview: YearOverview<VideoOverviewRow> }
   ));
