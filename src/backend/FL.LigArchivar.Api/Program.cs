@@ -47,7 +47,11 @@ builder.Services.AddAuthorization();
 // Real filesystem — singleton is safe; it carries no state.
 builder.Services.AddSingleton<IFileSystem, FileSystem>();
 builder.Services.AddSingleton<RenameAuditStore>();
+builder.Services.AddSingleton<RawConversionStore>();
 builder.Services.AddSingleton<ArchiveService>();
+builder.Services.AddSingleton<AdobeDngConverter>();
+builder.Services.AddSingleton<RawConversionJobs>();
+builder.Services.AddHostedService(services => services.GetRequiredService<RawConversionJobs>());
 builder.Services.AddSingleton<VideoDurationProbe>();
 builder.Services.AddSingleton<YearOverviewService>();
 builder.Services.AddSingleton<VideoOverviewJobs>();

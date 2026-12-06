@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ApiError, getAuditOperation, getAuditPage } from '../api/archiveApi';
-import type { RenameMode } from '../types/audit';
+import { ApiError, getAuditOperation, getAuditPage, getRawJob } from '../api/archiveApi';
+import type { AuditAction, AuditMode } from '../types/audit';
+import { RawConversionResult } from '../components/RawConversionPanel';
 import styles from './AuditView.module.css';
 
 const dateFormat = new Intl.DateTimeFormat('de-DE', {
@@ -9,9 +10,25 @@ const dateFormat = new Intl.DateTimeFormat('de-DE', {
   timeZone: 'UTC',
 });
 
-function modeLabel(mode: RenameMode) {
-  return mode === 'date' ? 'Nach Dateidatum' : 'Fortlaufend';
-}
+const modes: Record<AuditMode, string> = {
+  date: 'Nach Dateidatum',
+  sequential: 'Fortlaufend',
+  raw: 'RAW zu DNG',
+};
+
+const actions: Record<AuditAction, string> = {
+  rename: 'Umbenannt',
+  delete: 'DNG gelöscht',
+  'raw-verified': 'Bilddaten geprüft',
+  'raw-samples-verified': 'Dekodierte Bildwerte geprüft',
+  'raw-created': 'DNG erstellt',
+  'raw-retained': 'RAW beibehalten oder Entfernung nicht bestätigt',
+  'raw-removal-pending': 'RAW-Entfernung vorbereitet',
+  'raw-removed': 'RAW entfernt',
+  'raw-skipped': 'Übersprungen',
+  'raw-failed': 'Konvertierung fehlgeschlagen',
+  'raw-interrupted': 'Konvertierung unterbrochen',
+};
 
 function AuditList() {
   const query = useInfiniteQuery({
@@ -35,7 +52,7 @@ function AuditList() {
               <a href={`/protokoll/${operation.operationId}`}>
                 <time dateTime={operation.startedUtc}>{dateFormat.format(new Date(operation.startedUtc))} UTC</time>
               </a>
-              <span>{operation.account} · {modeLabel(operation.renameMode)} · {operation.entryCount} Dateiänderungen</span>
+              <span>{operation.account} · {modes[operation.renameMode]} · {operation.entryCount} {operation.renameMode === 'raw' ? 'Protokolleinträge' : 'Dateiänderungen'}</span>
               <code>{operation.operationId}</code>
             </li>
           ))}
@@ -56,6 +73,14 @@ function AuditOperation({ operationId }: { operationId: string }) {
     queryFn: () => getAuditOperation(operationId),
     retry: false,
   });
+  const first = query.data?.[0];
+  const eventPath = first?.renameMode === 'raw' ? first.sourcePath.slice(0, first.sourcePath.lastIndexOf('/')) : null;
+  const raw = useQuery({
+    queryKey: ['audit', 'raw', operationId],
+    queryFn: ({ signal }) => getRawJob(eventPath!, signal, operationId),
+    enabled: eventPath !== null,
+    retry: false,
+  });
 
   return (
     <>
@@ -69,19 +94,20 @@ function AuditOperation({ operationId }: { operationId: string }) {
             : query.error.message}
         </p>
       )}
-      {query.data && (
+      {query.data && first && (
         <>
-          <p>{query.data[0].account} · {modeLabel(query.data[0].renameMode)}</p>
+          <p>{first.account} · {modes[first.renameMode]}</p>
+          {raw.data && <RawConversionResult job={raw.data} />}
           <div className={styles.table}>
             <table aria-label="Protokollierte Dateiänderungen">
               <thead>
                 <tr><th>Zeit (UTC)</th><th>Aktion</th><th>Quellpfad</th><th>Zielpfad</th></tr>
               </thead>
               <tbody>
-                {query.data.map((entry) => (
-                  <tr key={entry.sourcePath}>
+                {query.data.map((entry, index) => (
+                  <tr key={`${entry.sourcePath}-${index}`}>
                     <td><time dateTime={entry.timestampUtc}>{dateFormat.format(new Date(entry.timestampUtc))}</time></td>
-                    <td>{entry.action === 'delete' ? 'DNG gelöscht' : 'Umbenannt'}</td>
+                    <td>{actions[entry.action]}</td>
                     <td>{entry.sourcePath}</td>
                     <td>{entry.destinationPath ?? '—'}</td>
                   </tr>

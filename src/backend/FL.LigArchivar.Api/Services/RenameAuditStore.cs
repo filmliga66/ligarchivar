@@ -111,7 +111,7 @@ public sealed class RenameAuditStore(IConfiguration configuration)
 
     private string DatabasePath => Path.Combine(_directory, "rename-audit.sqlite");
 
-    private SqliteConnection? OpenReader()
+    internal SqliteConnection? OpenReader()
     {
         try
         {
@@ -125,7 +125,7 @@ public sealed class RenameAuditStore(IConfiguration configuration)
         return Open(SqliteOpenMode.ReadOnly);
     }
 
-    private SqliteConnection Open(SqliteOpenMode mode)
+    internal SqliteConnection Open(SqliteOpenMode mode)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -153,7 +153,7 @@ public sealed class RenameAuditStore(IConfiguration configuration)
         }
     }
 
-    private static void Insert(SqliteConnection connection, SqliteTransaction? transaction, AuditEntryDto entry)
+    internal static void Insert(SqliteConnection connection, SqliteTransaction? transaction, AuditEntryDto entry)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;

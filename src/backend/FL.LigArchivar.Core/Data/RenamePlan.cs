@@ -15,6 +15,12 @@ public sealed class RenamePlan
     internal ImmutableArray<ImmutableArray<RenameEntry>> Groups { get; }
     public IEnumerable<RenameEntry> Entries => Groups.SelectMany(group => group);
     public bool HasDeletions => Entries.Any(entry => entry.DestinationPath is null);
+
+    public RenamePlan PreserveFiles(IReadOnlySet<string> paths) =>
+        new(DirectoryPath, Groups.Select(group => group.Select(entry =>
+            entry.DestinationPath is null && paths.Contains(entry.SourcePath)
+                ? entry with { DestinationPath = entry.SourcePath }
+                : entry).ToImmutableArray()).ToImmutableArray());
 }
 
 /// <summary>A null destination means deletion; an exact self-target means no change.</summary>
