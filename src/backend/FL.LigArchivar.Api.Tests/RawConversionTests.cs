@@ -165,6 +165,38 @@ public sealed class RawConversionTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenameRejectsConfirmedDngDeletionAfterProvenanceIsLost(bool recreateRenameAudit)
+    {
+        var directory = CreateEvent();
+        var photo = Path.Combine(directory, "camera.jpg");
+        var dng = Path.Combine(directory, "rewritten.dng");
+        File.WriteAllText(photo, "image");
+        File.WriteAllText(dng, "unmarked DNG");
+        var auditDirectory = Path.Combine(_root.FullName, "audit");
+        await using var factory = CreateFactory(auditDirectory: auditDirectory);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        factory.Services.GetRequiredService<RawConversionStore>().Initialize();
+        var url = "/api/events/rename?path=" + EventPath;
+        using var previewResponse = await client.PostAsJsonAsync(url, new { startNumber = 1 });
+        previewResponse.EnsureSuccessStatusCode();
+        var preview = (await previewResponse.Content.ReadFromJsonAsync<RenamePreviewDto>())!;
+        preview.FilesToDelete.Should().Equal("rewritten.dng");
+
+        File.Delete(Path.Combine(auditDirectory, "rename-audit.sqlite"));
+        if (recreateRenameAudit)
+            factory.Services.GetRequiredService<RenameAuditStore>().CheckWritable();
+
+        using var response = await client.PostAsJsonAsync(url, new { startNumber = 1, preview.ConfirmationToken });
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("Herkunft").And.Contain("rewritten.dng");
+        Directory.GetFiles(directory).Should().BeEquivalentTo(photo, dng);
+        File.ReadAllText(photo).Should().Be("image");
+        File.ReadAllText(dng).Should().Be("unmarked DNG");
+    }
+
+    [Theory]
     [InlineData(false, "removing", "retained")]
     [InlineData(true, "removing", "unknown")]
     [InlineData(false, "unrecognized", "retained")]

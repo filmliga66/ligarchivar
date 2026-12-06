@@ -287,6 +287,20 @@ def test_installation(source, exclusive, can_replace, damage=None, audit_failure
             rename = api(container, "POST", "/api/events/rename?" + urlencode({"path": event}), {"startNumber": 1})
             require(rename["rename"]["deleted"] == 0, "Restored DNG was eligible for deletion without the old database")
             in_container(container, "test", "-f", copied)
+            # Model an external metadata rewrite that leaves a readable DNG but drops
+            # the unreferenced trailer. The copied image has no provenance database.
+            marker = b"\0LigArchivar:VerifiedRawReplacement:1\0"
+            original_dng = in_container(container, "cat", copied)
+            require(original_dng.endswith(marker), "Expected an embedded replacement marker")
+            in_container(container, "truncate", "-s", f"-{len(marker)}", copied)
+            response = in_container(container, "curl", "-sS", "--max-time", "25", "-b", cookies,
+                                    "-w", "\n%{http_code}", "-H", "Content-Type: application/json",
+                                    "--data", '{"startNumber":1}',
+                                    local_url + "/api/events/rename?" + urlencode({"path": event}))
+            body, status = response.rsplit(b"\n", 1)
+            require(status == b"503" and b"Restore.dng" in body, f"Unmarked DNG was not protected: {response!r}")
+            require(in_container(container, "cat", copied) == original_dng[:-len(marker)],
+                    "The unmarked replacement was altered")
     except Exception:
         if container:
             subprocess.run(["docker", "logs", container], check=False)

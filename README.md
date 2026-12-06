@@ -205,8 +205,10 @@ service stopped and keep the original and the audit history when reconciling.
 Generated DNGs carry a marker in the file itself and a record in the local
 audit database. The marker survives ordinary file copies and renames without
 extended attributes. LigArchivar blocks a rename that would delete a DNG
-whose provenance cannot be checked. Back up the audit volume alongside the
-archive, particularly if external software may rewrite DNGs.
+whose provenance cannot be checked. Without the RAW provenance tables, an
+unmarked DNG is ineligible for deletion even if a separate rename audit can be
+written. Back up and restore the audit volume alongside the archive,
+particularly if external software may rewrite DNGs.
 
 ---
 

@@ -149,8 +149,10 @@ public sealed class RawConversionStore(RenameAuditStore audit)
                     ? File.OpenRead(path)
                     : directory.OpenRegularFile(name, out original);
                 var registered = RawReplacementMarker.IsPresent(file);
-                if (!registered && command is not null)
+                if (!registered)
                 {
+                    if (command is null)
+                        throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
                     identity!.Value = (object?)original?.FileId ?? DBNull.Value;
                     hash!.Value = Convert.ToHexString(SHA256.HashData(file));
                     registered = (long)command.ExecuteScalar()! != 0;
