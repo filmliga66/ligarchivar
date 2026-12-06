@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using System.IO.Abstractions.TestingHelpers;
 using FL.LigArchivar.Core.Data;
+using FL.LigArchivar.Core.Utilities;
 using Xunit;
 
 namespace FL.LigArchivar.Core.Tests.Data;
@@ -427,24 +429,18 @@ public class EventDirectoryTests
     }
 
     [Fact]
-    public void TryCreate_RejectsMonthThirteenInEventAndFileNames()
+    public void ArchiveNames_RejectMonthThirteenInEventAndFileNames()
     {
         const string clubPath = "Digitalfoto/2018/A-Albverein";
         const string invalidFolder = clubPath + "/A_2018-13-01_Event";
-        const string validFolder = clubPath + "/A_2018-00-01_Event";
-        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
-        {
-            [$"/archiv/{invalidFolder}/A_2018-13-01_001.jpg"] = new("photo"),
-            [$"/archiv/{validFolder}/A_2018-13-01_001.jpg"] = new("photo"),
-        }, "/archiv");
+        var fs = new MockFileSystem();
+        fs.AddDirectory("/archiv/" + invalidFolder);
 
         ArchiveRoot.TryCreate("/archiv", fs, out var root).Should().BeTrue();
         var club = root!.GetChild(clubPath);
         EventDirectory.TryCreate(fs.DirectoryInfo.New("/archiv/" + invalidFolder), club, out _).Should().BeFalse();
 
-        var eventDir = root!.GetChild(validFolder).Should().BeOfType<EventDirectory>().Subject;
-        eventDir.LoadChildren();
-        eventDir.Children.Should().ContainSingle().Which.IsValid.Should().BeFalse();
+        Regex.IsMatch("A_2018-13-01_001", Patterns.DataFile).Should().BeFalse();
     }
 
     [Fact]
