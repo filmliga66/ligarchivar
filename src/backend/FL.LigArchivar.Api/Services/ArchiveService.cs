@@ -327,7 +327,8 @@ public sealed class ArchiveService : IDisposable
             eventDir.FilePrefix,
             eventDir.IsValid,
             eventDir.IsInPictures(),
-            files);
+            files,
+            eventDir.IsValid ? eventDir.GetRenameStartRange() : null);
     }
 
     // ── Path validation ───────────────────────────────────────────────────────
@@ -337,7 +338,7 @@ public sealed class ArchiveService : IDisposable
         if (string.IsNullOrWhiteSpace(path)) return false;
 
         // Prevent directory traversal
-        if (path.Contains("..")) return false;
+        if (path.Split('/', System.IO.Path.DirectorySeparatorChar).Any(part => part is "." or "..")) return false;
         if (path.Contains('\0')) return false;
 
         // Must not be rooted

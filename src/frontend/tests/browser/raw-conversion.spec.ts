@@ -8,6 +8,7 @@ const event: EventDetailDto = {
   path: eventPath,
   name: 'A_2022-01-02_Raw',
   filePrefix: 'A_2022-01-02_',
+  renameStartRange: { min: 1, max: 999 },
   isValid: true,
   isInPictures: true,
   files: [],

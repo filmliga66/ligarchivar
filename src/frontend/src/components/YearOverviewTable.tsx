@@ -17,7 +17,9 @@ function formatDuration(seconds: number): string {
 
 function formatDate(date: string): string {
   const [year, month, day] = date.split('-');
-  if (month !== '00') return `${day}.${month}.${year}`;
+  if (month !== '00') {
+    return day === '00' ? `${month}.${year} (Tag unbekannt)` : `${day}.${month}.${year}`;
+  }
 
   const dayLabel = day === '00' ? '' : `, Tag: ${day}`;
   return `${year} (Monat unbekannt${dayLabel})`;

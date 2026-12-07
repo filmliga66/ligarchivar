@@ -28,6 +28,11 @@ public static class FileSystemItemExtensions
 
     public static IFileSystemItem? GetChild(this IFileSystemItemWithChildren self, string path)
     {
+        // Tree paths use slashes; on Unix a backslash can be part of a directory's name.
+        var exact = self.GetChild(path.Split('/'));
+        if (exact is not null)
+            return exact;
+
         var parts = path.Split('/', '\\')
             .Where(p => !string.IsNullOrWhiteSpace(p));
 
@@ -51,7 +56,7 @@ public static class FileSystemItemExtensions
         if (child is IFileSystemItemWithChildren childWithChildren)
             return childWithChildren.GetChild(nextPaths);
 
-        return child;
+        return null;
     }
 
     public static bool IsInPictures(this IFileSystemItem self)

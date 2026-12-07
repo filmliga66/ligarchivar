@@ -147,13 +147,13 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
           <div className={styles.renameSection}>
             <RenameControls
               key={eventDetail.path}
-              eventPath={eventDetail.path}
+              event={eventDetail}
               fileOrder={fileOrder}
               onRenamed={handleRenamed}
               onReload={handleReload}
             />
           </div>
-          <RawConversionPanel key={eventDetail.path} eventPath={eventDetail.path} />
+          {eventDetail.filePrefix && <RawConversionPanel key={eventDetail.path} eventPath={eventDetail.path} />}
           <div className={styles.fileSection}>
             <FileList
               event={eventDetail}

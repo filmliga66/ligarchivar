@@ -89,6 +89,104 @@ public class RenameConfirmationTests
     }
 
     [Theory]
+    [InlineData(int.MinValue)]
+    [InlineData(0)]
+    [InlineData(1000)]
+    [InlineData(int.MaxValue)]
+    public async Task InvalidStartIsRejectedEvenWhenOnlyDngGroupsExist(int startNumber)
+    {
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"{DirectoryPath}/raw.dng"] = new("raw"),
+        });
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var detail = await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={EventPath}");
+
+        detail!.RenameStartRange.Should().BeEquivalentTo(new { Min = 1, Max = 999 });
+        using var response = await Rename(client, false, startNumber: startNumber);
+        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await response.Content.ReadFromJsonAsync<Error>())!.Message.Should().Contain("zwischen 1 und 999");
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string> { ["raw.dng"] = "raw" });
+        (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task NumberLimitIsRecheckedBeforeConfirmedRenamesOrDeletions()
+    {
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"{DirectoryPath}/film.jpg"] = new("photo"),
+            [$"{DirectoryPath}/film_bearbeitet.jpg"] = new("variant"),
+            [$"{DirectoryPath}/raw.dng"] = new("raw"),
+            [$"{DirectoryPath}/Thumbs.db"] = new("ignored"),
+        });
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var preview = await ReadPreview(await Rename(client, false, startNumber: 999));
+        preview.FilesToDelete.Should().Equal("raw.dng");
+
+        fs.AddFile($"{DirectoryPath}/extra.mp4", "second group");
+        var changed = Snapshot(fs);
+        var detail = await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={EventPath}");
+        detail!.RenameStartRange.Should().BeEquivalentTo(new { Min = 1, Max = 998 });
+
+        using var overflow = await Rename(client, false, startNumber: 999);
+        using var stale = await Rename(client, false, preview.ConfirmationToken, startNumber: 999);
+        foreach (var response in new[] { overflow, stale })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+            (await response.Content.ReadFromJsonAsync<Error>())!.Message.Should().Contain("letzte Dateinummer 999");
+        }
+        Snapshot(fs).Should().BeEquivalentTo(changed);
+        (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
+
+        fs.RemoveFile($"{DirectoryPath}/extra.mp4");
+        preview = await ReadPreview(await Rename(client, false, startNumber: 999));
+        using var confirmed = await Rename(client, false, preview.ConfirmationToken, startNumber: 999);
+        confirmed.StatusCode.Should().Be(HttpStatusCode.OK);
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["A_2018-05-01_999.jpg"] = "photo",
+            ["A_2018-05-01_999_bearbeitet.jpg"] = "variant",
+            ["Thumbs.db"] = "ignored",
+        });
+    }
+
+    [Theory]
+    [InlineData("Ordner.. ohne Datum")]
+    [InlineData("M_2018-05-01_FalscherVerein")]
+    public async Task InvalidEventIsBrowsableButBothRenameEndpointsRejectIt(string name)
+    {
+        var clubPath = "Digitalfoto/2018/A-Albverein";
+        var path = $"{clubPath}/{name}";
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"/archive/{path}/photo.jpg"] = new("photo"),
+            [$"/archive/{path}/raw.dng"] = new("raw"),
+        });
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var original = Snapshot(fs, path);
+
+        var events = await client.GetFromJsonAsync<TreeNodeDto[]>($"/api/archive/tree?path={clubPath}");
+        events.Should().ContainSingle().Which.Should().Be(new TreeNodeDto(name, path, false, "event", null));
+        var detail = await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={Uri.EscapeDataString(path)}");
+        detail!.IsValid.Should().BeFalse();
+        detail.RenameStartRange.Should().BeNull();
+        detail.Files.Select(file => file.Name).Should().BeEquivalentTo("photo", "raw");
+
+        foreach (var byDate in new[] { false, true })
+        {
+            using var response = await Rename(client, byDate, path: path);
+            response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+            (await response.Content.ReadFromJsonAsync<Error>())!.Message.Should().Contain("ungültigen Namen");
+        }
+        Snapshot(fs, path).Should().BeEquivalentTo(original);
+        (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UnresolvableConflictReturns422WithoutWrites(bool byDate)

@@ -55,7 +55,7 @@ test('only the separate overview action starts a fresh report and keeps the tree
   await expect(page.getByRole('cell').last()).toHaveText('2');
 });
 
-test('unknown months are labeled in the year overview and Excel copy', async ({ page, context }) => {
+test('unknown months and days are labeled in the year overview and Excel copy', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.route(`${api}/photos?year=2022`, route => route.fulfill({
     json: {
@@ -63,11 +63,12 @@ test('unknown months are labeled in the year overview and Excel copy', async ({ 
       rows: [
         { club: 'A-Albverein', date: '2022-00-00', event: 'Nur das Jahr', imageCount: 1 },
         { club: 'A-Albverein', date: '2022-00-15', event: 'Mit Tag', imageCount: 2 },
+        { club: 'A-Albverein', date: '2022-01-00', event: 'Mit Monat', imageCount: 3 },
       ],
     },
   }));
   await openYearOverview(page, 'Digitalfoto');
-  const labels = ['2022 (Monat unbekannt)', '2022 (Monat unbekannt, Tag: 15)'];
+  const labels = ['2022 (Monat unbekannt)', '2022 (Monat unbekannt, Tag: 15)', '01.2022 (Tag unbekannt)'];
   await expect(page.locator('tbody td:nth-child(2)')).toHaveText(labels);
   await page.getByRole('button', { name: 'Für Excel kopieren' }).click();
   await expect(page.getByText('Für Excel kopiert.')).toBeVisible();

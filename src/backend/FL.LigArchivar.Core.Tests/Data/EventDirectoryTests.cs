@@ -1,7 +1,5 @@
-using System.Text.RegularExpressions;
 using System.IO.Abstractions.TestingHelpers;
 using FL.LigArchivar.Core.Data;
-using FL.LigArchivar.Core.Utilities;
 using Xunit;
 
 namespace FL.LigArchivar.Core.Tests.Data;
@@ -205,6 +203,17 @@ public class EventDirectoryTests
             ["A_2018-05-01_011.dng"] = "raw with jpeg",
             ["A_2018-05-01_012.jpg"] = "already correctly numbered",
         });
+    }
+
+    [Fact]
+    public void PlanRename_HasNoStartNumberWhenEvenOneWouldOverflow()
+    {
+        var sources = Enumerable.Range(1, 1000).ToDictionary(number => $"photo{number}.jpg", _ => "photo");
+        var (_, eventDirectory) = CreateEvent(sources);
+
+        eventDirectory.GetRenameStartRange().Should().Be(new RenameStartRange(1, 0));
+        var plan = () => eventDirectory.PlanRename(1);
+        plan.Should().Throw<RenameException>().WithMessage("*nur 999 fortlaufende Nummern*");
     }
 
     [Fact]
@@ -520,39 +529,90 @@ public class EventDirectoryTests
         file.Name.Should().Be(prefix + "001");
     }
 
-    [Fact]
-    public void ArchiveNames_RejectMonthThirteenInEventAndFileNames()
+    [Theory]
+    [InlineData("2020", "prefixA_2020-02-29_Event", false)]
+    [InlineData("2020", "A_2020-02-29_Event.invalid", false)]
+    [InlineData("2020", "A_2020-13-01_Event", false)]
+    [InlineData("2020", "A_2020-04-31_Event", false)]
+    [InlineData("2020", "A_2020-02-29_Event-Name_2", true)]
+    [InlineData("2018", "A_2018-02-29_Event", false)]
+    [InlineData("2020", "A_2020-00-31_Event", true)]
+    [InlineData("2020", "A_2020-02-00_Event", true)]
+    [InlineData("2020", "A_2020-00-00_Event", true)]
+    [InlineData("2020", "M_2020-02-29_Event", false)]
+    [InlineData("2021", "A_2020-02-29_Event", false)]
+    public void LoadEvent_ChecksFullNameAndCalendarDate(string year, string folder, bool isValid)
     {
-        const string clubPath = "Digitalfoto/2018/A-Albverein";
-        const string invalidFolder = clubPath + "/A_2018-13-01_Event";
+        var eventPath = $"Digitalfoto/{year}/A-Albverein/{folder}";
         var fs = new MockFileSystem();
-        fs.AddDirectory("/archiv/" + invalidFolder);
+        fs.AddDirectory("/archiv/" + eventPath);
 
         ArchiveRoot.TryCreate("/archiv", fs, out var root).Should().BeTrue();
-        var club = root!.GetChild(clubPath);
-        EventDirectory.TryCreate(fs.DirectoryInfo.New("/archiv/" + invalidFolder), club, out _).Should().BeFalse();
-
-        Regex.IsMatch("A_2018-13-01_001", Patterns.DataFile).Should().BeFalse();
+        var eventDir = root!.GetChild(eventPath).Should().BeOfType<EventDirectory>().Subject;
+        eventDir.IsValid.Should().Be(isValid);
     }
 
-    [Fact]
-    public void TryCreate_ReturnsFalse_WhenRegexDoesNotMatch()
+    [Theory]
+    [InlineData("2020", "02-29", true)]
+    [InlineData("2018", "02-29", false)]
+    [InlineData("2020", "00-00", true)]
+    [InlineData("2020", "02-00", true)]
+    public void LoadFiles_ChecksTheCalendarDateEvenWhenItMatchesTheEvent(string year, string date, bool isValid)
     {
-        // Arrange
-        var fs = new MockFileSystem();
-        fs.AddDirectory("/archiv");
-        var dirInfo = fs.DirectoryInfo.New("/archiv/Digitalfoto/2018/A-Albverein/InvalidName");
-        
-        // We need a parent for TryCreate
+        var prefix = $"A_{year}-{date}_";
+        var eventPath = $"Digitalfoto/{year}/A-Albverein/{prefix}Event";
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"/archiv/{eventPath}/{prefix}001.jpg"] = new("photo"),
+        });
+
         ArchiveRoot.TryCreate("/archiv", fs, out var root).Should().BeTrue();
-        var parent = root!.GetChild("Digitalfoto/2018/A-Albverein");
+        var eventDir = root!.GetChild(eventPath).Should().BeOfType<EventDirectory>().Subject;
+        eventDir.LoadChildren();
+        eventDir.Children.Should().ContainSingle().Which.IsValid.Should().Be(isValid);
+    }
 
-        // Act
-        var result = EventDirectory.TryCreate(dirInfo, parent, out var eventDir);
+    [Theory]
+    [InlineData("A_2018-05-01_000.unlisted", true)]
+    [InlineData("A_2018-05-01_999.wav", true)]
+    [InlineData("A_2018-05-01_001_Lied003-12DBautoBeArBeItEt.WAV", true)]
+    [InlineData("A_2018-05-01_001_beliebig-Zusatz_4.ext", true)]
+    [InlineData("A_2018-05-01_001.JPG.XmP", true)]
+    [InlineData("A_2018-05-01_001.xmp", true)]
+    [InlineData("A_2018-05-01_Maiwanderung.TXT", true)]
+    [InlineData("A_2018-05-01_Maiwanderung.mD", true)]
+    [InlineData("A_2018-05-01_1000.jpg", false)]
+    [InlineData("A_2018-05-01_001", false)]
+    [InlineData("A_2018-05-01_001.", false)]
+    [InlineData("A_2018-05-01_001_.jpg", false)]
+    [InlineData("A_2018-05-01_001_bearbeitet Extra.jpg", false)]
+    [InlineData("A_2018-05-01_001.extra.jpg", false)]
+    [InlineData("A_2018-05-01_001.JPG.extra.xmp", false)]
+    [InlineData("A_2018-05-01_001..xmp", false)]
+    [InlineData("prefixA_2018-05-01_001.JPG.xmp", false)]
+    [InlineData("M_2018-05-01_001.jpg", false)]
+    [InlineData("A_2018-05-02_001.jpg", false)]
+    [InlineData("A_2018-13-01_001.jpg", false)]
+    [InlineData("A_2018-05-01_Maiwanderung.pdf", false)]
+    [InlineData("A_2018-05-01_Andere.txt", false)]
+    [InlineData("2018-05-01_10-00-00.jpg", false)]
+    public void LoadFiles_ChecksFullPhysicalNameAgainstEvent(string name, bool isValid)
+    {
+        var (_, eventDir) = CreateEvent(new() { [name] = "file" });
 
-        // Assert
-        result.Should().BeFalse();
-        eventDir.Should().BeNull();
+        eventDir.Children.Should().ContainSingle().Which.IsValid.Should().Be(isValid);
+    }
+
+    [Theory]
+    [InlineData("A_2018-05-01_003.wav", "a_2018-05-01_003_-6DB.mp3")]
+    [InlineData("a_2018-05-01_003_-6DB.mp3", "A_2018-05-01_003.wav")]
+    public void LoadFiles_MarksGroupInvalidIfAnyPhysicalNameIsInvalid(string first, string second)
+    {
+        var (_, eventDir) = CreateEvent(new() { [first] = "first", [second] = "second" });
+
+        var group = eventDir.Children.Should().ContainSingle().Which;
+        group.Files.Should().HaveCount(2);
+        group.IsValid.Should().BeFalse();
     }
 
     [Fact]

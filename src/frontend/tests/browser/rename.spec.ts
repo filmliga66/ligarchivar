@@ -7,17 +7,18 @@ const event: EventDetailDto = {
   filePrefix: 'f2026',
   isValid: true,
   isInPictures: true,
+  renameStartRange: { min: 1, max: 998 },
   files: [
     { name: 'f2026-0001', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false, lastWriteTimeUtc: '2026-06-02T10:00:00Z' },
     { name: 'f2026-0002', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false, lastWriteTimeUtc: '2026-06-01T10:00:00Z' },
   ],
 };
 
-const tree: TreeNodeDto[] = [
-  { name: event.name, path: event.path, nodeType: 'event', isValid: true, children: null },
-];
+async function openEvent(page: Page, onRename: (route: Route) => Promise<void>, detail = event) {
+  const tree: TreeNodeDto[] = [
+    { name: detail.name, path: detail.path, nodeType: 'event', isValid: detail.isValid, children: null },
+  ];
 
-async function openEvent(page: Page, onRename: (route: Route) => Promise<void>) {
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -27,8 +28,8 @@ async function openEvent(page: Page, onRename: (route: Route) => Promise<void>) 
     if (url.pathname === '/api/archive/tree' && request.method() === 'GET') {
       return route.fulfill({ json: tree });
     }
-    if (url.pathname === '/api/events' && request.method() === 'GET' && url.searchParams.get('path') === event.path) {
-      return route.fulfill({ json: event });
+    if (url.pathname === '/api/events' && request.method() === 'GET' && url.searchParams.get('path') === detail.path) {
+      return route.fulfill({ json: detail });
     }
     if (['/api/events/rename', '/api/events/rename-by-datetime'].includes(url.pathname) && request.method() === 'POST') {
       return onRename(route);
@@ -37,8 +38,60 @@ async function openEvent(page: Page, onRename: (route: Route) => Promise<void>) 
   });
 
   await page.goto('/');
-  await page.getByRole('treeitem', { name: event.name }).click();
+  await page.getByRole('treeitem').getByText(detail.name, { exact: true }).click();
 }
+
+test('only whole start numbers within the server range can be submitted', async ({ page }) => {
+  const requests: number[] = [];
+  await openEvent(page, (route) => {
+    requests.push(route.request().postDataJSON().startNumber);
+    return route.fulfill({ json: event });
+  });
+  const input = page.getByRole('spinbutton', { name: 'Startnummer' });
+  const rename = page.getByRole('button', { name: 'Umbenennen', exact: true });
+
+  await expect(page.getByText('Zulässige Startnummern für diese Dateiliste: 1 bis 998.')).toBeVisible();
+  await expect(input).toHaveAttribute('min', '1');
+  await expect(input).toHaveAttribute('max', '998');
+  for (const invalid of ['0', '999', '1000', '1.5', '']) {
+    await input.fill(invalid);
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByRole('alert')).toContainText('Bitte eine ganze Startnummer');
+    await expect(rename).toBeDisabled();
+    await input.press('Enter');
+  }
+  await expect(page.getByRole('button', { name: 'Nach Datum umbenennen' })).toBeEnabled();
+  expect(requests).toEqual([]);
+
+  await input.fill('998');
+  const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/events/rename');
+  await rename.click();
+  await submitted;
+  expect(requests).toEqual([998]);
+});
+
+test('an invalid event remains selectable with files visible and both renames disabled', async ({ page }) => {
+  const name = 'Ordner ohne Datum';
+  const invalidEvent: EventDetailDto = {
+    ...event,
+    name,
+    path: `Digitalfoto/2026/F/${name}`,
+    filePrefix: '',
+    isValid: false,
+    renameStartRange: null,
+  };
+  await openEvent(page, () => {
+    throw new Error('An invalid event must not submit a rename request');
+  }, invalidEvent);
+
+  await expect(page.getByRole('treeitem').getByTitle('Ungültig')).toBeVisible();
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  await expect(page.getByRole('cell', { name: event.files[0].name })).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: 'Startnummer' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Umbenennen', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Nach Datum umbenennen' })).toBeDisabled();
+  await expect(page.getByText('Der Veranstaltungsordner hat einen ungültigen Namen.', { exact: false })).toBeVisible();
+});
 
 test('renumbering uses the displayed file order and shows the new names', async ({ page }) => {
   await openEvent(page, (route) => route.fulfill({
