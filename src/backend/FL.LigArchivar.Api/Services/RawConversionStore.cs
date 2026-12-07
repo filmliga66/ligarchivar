@@ -121,25 +121,27 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT id, event_path, account, version, state, message FROM raw_jobs
-            WHERE event_path IN ($source, $destination) AND state NOT IN ('completed', 'cancelled')
+            WHERE event_path IN ($source, $destination)
             """;
         command.Parameters.AddWithValue("$source", source);
         command.Parameters.AddWithValue("$destination", destination);
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
-            if (rows.GetString(4) != "interrupted" || ReadJob(connection, rows).Files.Any(HasUnresolvedOriginal))
+            if (rows.GetString(4) is not ("completed" or "cancelled" or "interrupted")
+                || ReadJob(connection, rows).Files.Any(HasUnresolvedResult))
                 return true;
         }
         return false;
     }
 
-    // Restart recovery can finish an interrupted job without establishing the original's status.
-    // An ordinary failure or skip may have never opened the file in the first place.
-    private static bool HasUnresolvedOriginal(RawConversionFileDto file) => file.SourceStatus switch
+    // A job can finish with an unknown original or an uncertain DNG publication.
+    private static bool HasUnresolvedResult(RawConversionFileDto file) => file.State switch
     {
-        SourceStatus.Retained or SourceStatus.Removed => false,
-        SourceStatus.Unknown => file.State is not (FileState.Failed or FileState.Skipped),
+        FileState.Failed or FileState.Skipped => file.SourceStatus is not (SourceStatus.Retained or SourceStatus.Unknown),
+        FileState.Created => file.SourceStatus != SourceStatus.Removed
+            && (file.SourceStatus != SourceStatus.Retained || file.Reason is null),
+        FileState.Interrupted => file.SourceStatus != SourceStatus.Retained || file.VerifiedSha256 is not null,
         _ => true,
     };
 

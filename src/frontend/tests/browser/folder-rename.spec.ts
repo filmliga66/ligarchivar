@@ -7,8 +7,8 @@ const correctedName = 'G_2024-09-05_Bundeswehr_Geloebnis';
 const typo = 'G_2024-09-06_Bundeswerh';
 const fixedTypo = 'G_2024-09-06_Bundeswehr';
 
-async function openArchive(page: Page) {
-  const events = new Map([[invalidName, false], [typo, true], ['ÄÖÜ äöü Bundeswerh', false], ['G_2024_09_05', false]]);
+async function openArchive(page: Page, extraName = 'ÄÖÜ äöü Bundeswerh') {
+  const events = new Map([[invalidName, false], [typo, true], [extraName, false]]);
   const renames: { path: string; newName: string }[] = [];
   const details: { path: string }[] = [];
   await page.route('**/api/**', (route) => {
@@ -114,9 +114,15 @@ test('preserves another selection and allows manual correction of a formally val
   expect(details).toEqual([{ path: `${club}/${invalidName}` }]);
 });
 
-test('normalizes a recognizable date without guessing the missing title', async ({ page }) => {
-  const { renames } = await openArchive(page);
-  await page.getByRole('button', { name: 'Ordner umbenennen: G_2024_09_05' }).click();
-  await expect(page.getByRole('dialog').getByLabel('Neuer Ordnername')).toHaveValue('G_2024-09-05');
-  expect(renames).toEqual([]);
-});
+for (const [name, suggestion] of [
+  ['G_2024_09_05', 'G_2024-09-05'],
+  ['G_2024_09_Bundeswehr', 'G_2024-09_Bundeswehr'],
+  ['G.2024_Bundeswehr', 'G_2024_Bundeswehr'],
+]) {
+  test(`normalizes recognizable date parts in ${name} without guessing`, async ({ page }) => {
+    const { renames } = await openArchive(page, name);
+    await page.getByRole('button', { name: `Ordner umbenennen: ${name}` }).click();
+    await expect(page.getByRole('dialog').getByLabel('Neuer Ordnername')).toHaveValue(suggestion);
+    expect(renames).toEqual([]);
+  });
+}

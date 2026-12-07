@@ -115,8 +115,10 @@ public sealed class FolderRenameTests : IDisposable
         using var client = await factory.CreateAuthenticatedClientAsync();
         var store = factory.Services.GetRequiredService<RawConversionStore>();
         store.Initialize();
-        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", "running",
-            [new("source.CR2", "source.dng", "interrupted", "retained")]);
+        var result = state == "interrupted"
+            ? new RawConversionFileDto("source.CR2", "source.dng", "interrupted", "retained")
+            : new RawConversionFileDto("source.CR2", "source.dng", "created", "removed");
+        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", "running", [result]);
         store.Start(job, "test-user");
 
         using var blocked = await Rename(client, OldPath, NewName);
@@ -157,6 +159,52 @@ public sealed class FolderRenameTests : IDisposable
         recovered!.State.Should().Be("interrupted");
         recovered.Files.Should().ContainSingle().Which.SourceStatus.Should().Be("unknown");
         var source = CreateEvent(OldPath);
+
+        using var response = await Rename(client, OldPath, NewName);
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await response.Content.ReadFromJsonAsync<ErrorResult>())!.Message.Should().Contain("ungeklärter RAW-Auftrag");
+        Directory.Exists(source).Should().BeTrue();
+        Directory.Exists(Path.Combine(_root.FullName, NewPath)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ResolvedSkipsWithUnknownOriginalDoNotBlockAFolderRename()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        CreateEvent(OldPath);
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var store = factory.Services.GetRequiredService<RawConversionStore>();
+        store.Initialize();
+        var job = new RawConversionJobDto(Guid.NewGuid(), OldPath, "test", "completed",
+            [new("source.CR2", "source.dng", "skipped", "unknown", "Keine reguläre Datei")]);
+        store.Start(job, "test-user");
+
+        using var response = await Rename(client, OldPath, NewName);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        store.Get(OldPath, "test-user", job.Id)!.EventPath.Should().Be(OldPath);
+    }
+
+    [Theory]
+    [InlineData(OldPath, "completed")]
+    [InlineData(NewPath, "completed")]
+    [InlineData(OldPath, "cancelled")]
+    [InlineData(NewPath, "cancelled")]
+    public async Task UncertainDngPublicationInFinishedJobBlocksRenameAtEitherPath(string jobPath, string state)
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var source = CreateEvent(OldPath);
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var store = factory.Services.GetRequiredService<RawConversionStore>();
+        store.Initialize();
+        // This is the persisted result when publication moved the verified DNG but could not sync the directory.
+        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", state,
+            [new("source.CR2", "source.dng", "interrupted", "retained",
+                "Das Verzeichnis konnte nicht dauerhaft gespeichert werden.", VerifiedSha256: new string('A', 64))]);
+        store.Start(job, "test-user");
 
         using var response = await Rename(client, OldPath, NewName);
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);

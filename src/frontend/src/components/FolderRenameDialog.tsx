@@ -4,11 +4,14 @@ import { ApiError, renameEventFolder, UnauthorizedError } from '../api/archiveAp
 import styles from './FolderRenameDialog.module.css';
 
 const umlauts: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue' };
+const datePrefix = /^([A-Z])[-_.\s]([0-9]{4})(?:[-_.\s]([0-9]{2})(?:[-_.\s]([0-9]{2}))?)?([-_.\s]|$)/;
 
 function suggestName(name: string): string {
   return name
-    .replace(/^([A-Z])[-_.\s]([0-9]{4})[-_.\s]([0-9]{2})[-_.\s]([0-9]{2})([-_.\s]|$)/,
-      (_, club, year, month, day, separator) => `${club}_${year}-${month}-${day}${separator ? '_' : ''}`)
+    .replace(datePrefix, (_, club, year, month, day, separator) => {
+      const date = [year, month, day].filter(Boolean).join('-');
+      return `${club}_${date}${separator ? '_' : ''}`;
+    })
     .replace(/\s/g, '_')
     .replace(/[äöüÄÖÜ]/g, letter => umlauts[letter]);
 }
