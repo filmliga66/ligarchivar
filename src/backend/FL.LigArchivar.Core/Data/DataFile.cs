@@ -1,14 +1,22 @@
-using System.Collections.Immutable;
 using System.IO.Abstractions;
+using System.Text;
 
 namespace FL.LigArchivar.Core.Data;
 
 public class DataFile
 {
-    private static readonly ImmutableList<string> KnownProperties = ImmutableList.Create(
-        "_-6dB",
-        "_-12dB",
-        "_bearbeitet");
+    private static readonly (string Token, bool IsSupported)[] PropertyTokens =
+    [
+        ("-6dB", true),
+        ("-12dB", true),
+        ("bearbeitet", true),
+        ("DAT", false),
+        ("Tonband", false),
+        ("MC", false),
+        ("LINE", false),
+        ("AUTO", false),
+        ("Lied", false),
+    ];
 
     private readonly IFileInfo _inner;
 
@@ -17,21 +25,9 @@ public class DataFile
         _inner = file;
 
         var name = file.FileSystem.Path.GetFileNameWithoutExtension(file.FullName);
-
-        var property = string.Empty;
-        foreach (var knownProperty in KnownProperties)
-        {
-            var propertyIndex = name.IndexOf(knownProperty, StringComparison.OrdinalIgnoreCase);
-            if (propertyIndex > -1)
-            {
-                name = name[..propertyIndex];
-                property = knownProperty;
-                break;
-            }
-        }
-
-        Name = name;
-        Property = property;
+        var separator = name.LastIndexOf('_');
+        Property = separator < 0 ? string.Empty : ReadProperty(name.AsSpan(separator + 1));
+        Name = Property.Length == 0 ? name : name[..separator];
         Extension = _inner.Extension;
     }
 
@@ -44,4 +40,43 @@ public class DataFile
     public IDirectoryInfo Directory => _inner.Directory!;
     public DateTime LastWriteTimeUtc => _inner.LastWriteTimeUtc;
     internal bool IsLink => (_inner.Attributes & FileAttributes.ReparsePoint) != 0;
+
+    private static string ReadProperty(ReadOnlySpan<char> block)
+    {
+        StringBuilder? property = null;
+        var hasSupportedToken = false;
+        while (!block.IsEmpty)
+        {
+            var (token, isSupported) = MatchPropertyToken(block);
+            if (token is null)
+                return string.Empty;
+
+            var length = token.Length;
+            if (token == "Lied")
+            {
+                while (length < block.Length && char.IsAsciiDigit(block[length]))
+                    length++;
+                if (length == token.Length)
+                    return string.Empty;
+            }
+
+            property ??= new StringBuilder("_");
+            property.Append(isSupported ? token.AsSpan() : block[..length]);
+            hasSupportedToken |= isSupported;
+            block = block[length..];
+        }
+
+        return hasSupportedToken ? property!.ToString() : string.Empty;
+    }
+
+    private static (string? Token, bool IsSupported) MatchPropertyToken(ReadOnlySpan<char> block)
+    {
+        foreach (var (token, isSupported) in PropertyTokens)
+        {
+            if (block.StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                return (token, isSupported);
+        }
+
+        return default;
+    }
 }

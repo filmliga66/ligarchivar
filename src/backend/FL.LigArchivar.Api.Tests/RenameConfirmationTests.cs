@@ -93,9 +93,12 @@ public class RenameConfirmationTests
     [InlineData(true)]
     public async Task UnresolvableConflictReturns422WithoutWrites(bool byDate)
     {
+        if (OperatingSystem.IsWindows())
+            return; // The mock filesystem follows the host's filename case sensitivity.
+
         var fs = CreateFileSystem();
         fs.AddFile($"{DirectoryPath}/same_bearbeitet.jpg", "late conflict");
-        fs.AddFile($"{DirectoryPath}/SAME_BEARBEITET_extra.JPG", "duplicate destination");
+        fs.AddFile($"{DirectoryPath}/SAME_BEARBEITET.jpg", "duplicate destination");
         await using var factory = new ArchiveApiFactory(fs);
         using var client = await factory.CreateAuthenticatedClientAsync();
         var original = Snapshot(fs);
@@ -104,7 +107,7 @@ public class RenameConfirmationTests
 
         response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
         var error = await response.Content.ReadFromJsonAsync<Error>();
-        error!.Message.Should().Contain("doppelt geplant").And.Contain("same_bearbeitet.jpg").And.Contain("SAME_BEARBEITET_extra.JPG");
+        error!.Message.Should().Contain("doppelt geplant").And.Contain("same_bearbeitet.jpg").And.Contain("SAME_BEARBEITET.jpg");
         Snapshot(fs).Should().BeEquivalentTo(original);
     }
 

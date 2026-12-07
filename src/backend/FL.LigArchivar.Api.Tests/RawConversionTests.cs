@@ -189,6 +189,53 @@ public sealed class RawConversionTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, "A_2022-01-02_001.jpg", "A_2022-01-02_002.jpg")]
+    [InlineData(true, "2026-06-01_10-00-00.jpg", "2026-06-01_11-00-00.jpg")]
+    public async Task RenamePreviewsOnlyTheUnprotectedDngInNewlySeparateGroups(bool byDate, string scanName, string captureName)
+    {
+        var directory = CreateEvent();
+        var scanDng = Path.Combine(directory, "Scan.dng");
+        var scanJpg = Path.Combine(directory, "Scan_bearbeitet_v2.jpg");
+        var captureDng = Path.Combine(directory, "Capture.dng");
+        var captureJpg = Path.Combine(directory, "Capture_bearbeitet_v2.jpg");
+        var time = new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+        // A content-preserving copy of a verified RAW replacement retains this marker.
+        var replacement = "replacement DNG\0LigArchivar:VerifiedRawReplacement:1\0"u8.ToArray();
+        File.WriteAllText(scanDng, "ordinary DNG");
+        File.WriteAllText(scanJpg, "scan image");
+        File.WriteAllBytes(captureDng, replacement);
+        File.WriteAllText(captureJpg, "capture image");
+        File.SetLastWriteTimeUtc(scanJpg, time);
+        File.SetLastWriteTimeUtc(captureJpg, time.AddHours(1));
+        await using var factory = CreateFactory();
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var url = $"/api/events/{(byDate ? "rename-by-datetime" : "rename")}?path={EventPath}";
+        string[] fileOrder = ["Scan_bearbeitet_v2", "Capture_bearbeitet_v2"];
+
+        using var previewResponse = await client.PostAsJsonAsync(url, new { startNumber = 1, fileOrder });
+
+        previewResponse.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var preview = (await previewResponse.Content.ReadFromJsonAsync<RenamePreviewDto>())!;
+        preview.FilesToDelete.Should().Equal("Scan.dng");
+        preview.ConfirmationToken.Should().NotBeNullOrEmpty();
+        Directory.GetFiles(directory).Should().BeEquivalentTo(scanDng, scanJpg, captureDng, captureJpg);
+        File.ReadAllText(scanDng).Should().Be("ordinary DNG");
+        File.ReadAllText(scanJpg).Should().Be("scan image");
+        File.ReadAllBytes(captureDng).Should().Equal(replacement);
+        File.ReadAllText(captureJpg).Should().Be("capture image");
+
+        using var confirmed = await client.PostAsJsonAsync(url, new { startNumber = 1, fileOrder, preview.ConfirmationToken });
+
+        confirmed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var renamedScan = Path.Combine(directory, scanName);
+        var renamedCapture = Path.Combine(directory, captureName);
+        Directory.GetFiles(directory).Should().BeEquivalentTo(renamedScan, renamedCapture, captureDng);
+        File.ReadAllText(renamedScan).Should().Be("scan image");
+        File.ReadAllText(renamedCapture).Should().Be("capture image");
+        File.ReadAllBytes(captureDng).Should().Equal(replacement);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RenameRejectsConfirmedDngDeletionAfterProvenanceIsLost(bool recreateRenameAudit)
