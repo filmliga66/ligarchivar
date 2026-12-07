@@ -67,6 +67,22 @@
   background: var(--color-surface);
 }
 
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sortButton:hover {
+  text-decoration: underline;
+}
+
 .table td:last-child {
   font-variant-numeric: tabular-nums;
 }

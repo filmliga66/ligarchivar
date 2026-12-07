@@ -43,7 +43,11 @@ test('only the separate overview action starts a fresh report and keeps the tree
   const openOverview = page.getByRole('button', { name: 'Jahresübersicht Digitalfoto 2022' });
   await openOverview.click();
   await expect(page.getByRole('heading', { name: 'Jahresübersicht Digitalfoto 2022' })).toBeVisible();
-  await expect(page.getByRole('columnheader')).toHaveText(['Verein', 'Datum', 'Event', 'Anzahl Bilder']);
+  const headers = page.getByRole('columnheader');
+  await expect(headers.nth(0)).toHaveAccessibleName('Verein');
+  await expect(headers.nth(1)).toHaveAccessibleName('Datum');
+  await expect(headers.nth(2)).toHaveAccessibleName('Event');
+  await expect(headers.nth(3)).toHaveAccessibleName('Anzahl Bilder');
   await expect(page.getByRole('cell')).toHaveText(['A-Albverein', '01.01.2022', 'Fest', '1']);
   await expect(page.getByText('Ungültige Eventordner ausgelassen: 2')).toBeVisible();
   await expect(club).toBeVisible();
@@ -55,15 +59,56 @@ test('only the separate overview action starts a fresh report and keeps the tree
   await expect(page.getByRole('cell').last()).toHaveText('2');
 });
 
+test('photo overview switches between date and club sorting and resets for a fresh report', async ({ page }) => {
+  await page.route(`${api}/photos?year=2022`, route => route.fulfill({
+    json: {
+      invalidEvents: 0,
+      rows: [
+        { club: 'Ä-Film', date: '2022-10-01', event: 'Spätes Fest', imageCount: 1 },
+        { club: 'Z-Film', date: '2022-01-30', event: 'Winterfest', imageCount: 2 },
+        { club: 'Ä-Film', date: '2022-01-30', event: 'Vormittag', imageCount: 3 },
+        { club: 'Ä-Film', date: '2022-01-30', event: 'Abend', imageCount: 4 },
+      ],
+    },
+  }));
+  await openYearOverview(page, 'Digitalfoto');
+  const date = page.getByRole('columnheader', { name: 'Datum' });
+  const club = page.getByRole('columnheader', { name: 'Verein' });
+  const events = page.locator('tbody td:nth-child(3)');
+  await expect(date).toHaveAttribute('aria-sort', 'ascending');
+  await expect(events).toHaveText(['Winterfest', 'Vormittag', 'Abend', 'Spätes Fest']);
+
+  await date.getByRole('button').press('Enter');
+  await expect(date).toHaveAttribute('aria-sort', 'descending');
+  await expect(events).toHaveText(['Spätes Fest', 'Winterfest', 'Vormittag', 'Abend']);
+
+  await club.getByRole('button').click();
+  await expect(club).toHaveAttribute('aria-sort', 'ascending');
+  await expect(page.locator('th[aria-sort]')).toHaveCount(1);
+  await expect(events).toHaveText(['Vormittag', 'Abend', 'Spätes Fest', 'Winterfest']);
+
+  await club.getByRole('button').click();
+  await expect(club).toHaveAttribute('aria-sort', 'descending');
+  await expect(events).toHaveText(['Winterfest', 'Vormittag', 'Abend', 'Spätes Fest']);
+
+  await date.getByRole('button').click();
+  await expect(date).toHaveAttribute('aria-sort', 'ascending');
+  await date.getByRole('button').click();
+  await expect(date).toHaveAttribute('aria-sort', 'descending');
+  await page.getByRole('button', { name: 'Jahresübersicht Digitalfoto 2022' }).click();
+  await expect(date).toHaveAttribute('aria-sort', 'ascending');
+  await expect(events).toHaveText(['Winterfest', 'Vormittag', 'Abend', 'Spätes Fest']);
+});
+
 test('unknown months and days are labeled in the year overview and Excel copy', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.route(`${api}/photos?year=2022`, route => route.fulfill({
     json: {
       invalidEvents: 0,
       rows: [
-        { club: 'A-Albverein', date: '2022-00-00', event: 'Nur das Jahr', imageCount: 1 },
-        { club: 'A-Albverein', date: '2022-00-15', event: 'Mit Tag', imageCount: 2 },
         { club: 'A-Albverein', date: '2022-01-00', event: 'Mit Monat', imageCount: 3 },
+        { club: 'A-Albverein', date: '2022-00-15', event: 'Mit Tag', imageCount: 2 },
+        { club: 'A-Albverein', date: '2022-00-00', event: 'Nur das Jahr', imageCount: 1 },
       ],
     },
   }));
@@ -175,7 +220,7 @@ for (const { contentType, body } of [
   });
 }
 
-test('the real clipboard contains TSV and an Excel table with numeric elapsed times', async ({ page, context }) => {
+test('the video overview copies the selected row order to TSV and Excel with numeric elapsed times', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.route(`${api}/video`, route => route.fulfill({
     status: 202, json: { id: route.request().postDataJSON().jobId },
@@ -189,30 +234,42 @@ test('the real clipboard contains TSV and an Excel table with numeric elapsed ti
         invalidEvents: 0,
         rows: [
           { club: 'A-Albverein', date: '2022-01-01', event: 'Erster', durationSeconds: 20 * 3600, videoCount: 1, missingDurations: 0 },
-          { club: 'A-Albverein', date: '2022-02-01', event: 'Zweiter', durationSeconds: 7 * 3600, videoCount: 1, missingDurations: 0 },
           { club: 'A-Albverein', date: '2022-03-01', event: 'Defekt', durationSeconds: null, videoCount: 3, missingDurations: 1 },
+          { club: 'B-Bergverein', date: '2022-02-01', event: 'Zweiter', durationSeconds: 7 * 3600, videoCount: 1, missingDurations: 0 },
         ],
       },
     } satisfies VideoOverviewStatus,
   }));
   await openYearOverview(page, 'Video');
   await expect(page.getByRole('progressbar', { name: '5 von 5 Videos geprüft' })).toHaveAttribute('value', '5');
+  const events = page.locator('tbody td:nth-child(3)');
+  await expect(events).toHaveText(['Erster', 'Zweiter', 'Defekt']);
+  const sortByClub = page.getByRole('button', { name: 'Verein' });
+  await sortByClub.click();
+  await sortByClub.click();
+  await expect(events).toHaveText(['Zweiter', 'Erster', 'Defekt']);
   await page.getByRole('button', { name: 'Für Excel kopieren' }).click();
   await expect(page.getByText('Für Excel kopiert.')).toBeVisible();
 
   const copied = await page.evaluate(async () => {
-    const [item] = await navigator.clipboard.read({ unsanitized: ['text/html'] });
+    // Chromium supports unsanitized reads even though the DOM typings omit the option.
+    const clipboard: { read(options: { unsanitized: string[] }): Promise<ClipboardItems> } = navigator.clipboard;
+    const [item] = await clipboard.read({ unsanitized: ['text/html'] });
+    const html = await (await item.getType('text/html')).text();
+    const table = new DOMParser().parseFromString(html, 'text/html');
     return {
-      html: await (await item.getType('text/html')).text(),
+      html,
+      events: Array.from(table.querySelectorAll('tr td:nth-child(3)'), cell => cell.textContent),
       plain: await (await item.getType('text/plain')).text(),
     };
   });
   expect(copied.plain.split(/\r?\n/).map(row => row.split('\t'))).toEqual([
     ['Verein', 'Datum', 'Event', 'Summe Videomaterial'],
+    ['B-Bergverein', '01.02.2022', 'Zweiter', '07:00:00'],
     ['A-Albverein', '01.01.2022', 'Erster', '20:00:00'],
-    ['A-Albverein', '01.02.2022', 'Zweiter', '07:00:00'],
     ['A-Albverein', '01.03.2022', 'Defekt', 'Unvollständig (1 von 3 Laufzeiten fehlt)'],
   ]);
+  expect(copied.events).toEqual(['Zweiter', 'Erster', 'Defekt']);
   expect(copied.html).toContain('mso-number-format:"\\[h\\]\\:mm\\:ss"');
   expect(copied.html).not.toContain('x:num="null"');
   const numericValues = [...copied.html.matchAll(/x:num="([^"]+)"/g)].map(match => Number(match[1]));
