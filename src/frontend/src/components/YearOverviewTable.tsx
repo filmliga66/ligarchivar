@@ -15,9 +15,16 @@ function formatDuration(seconds: number): string {
   return `${hours}:${minutes}:${remainder}`;
 }
 
+function formatDate(date: string): string {
+  const [year, month, day] = date.split('-');
+  if (month !== '00') return `${day}.${month}.${year}`;
+
+  const dayLabel = day === '00' ? '' : `, Tag: ${day}`;
+  return `${year} (Monat unbekannt${dayLabel})`;
+}
+
 function toCells(row: PhotoOverviewRow | VideoOverviewRow): Cell[] {
-  const [year, month, day] = row.date.split('-');
-  const fields: Cell[] = [{ text: row.club }, { text: `${day}.${month}.${year}` }, { text: row.event }];
+  const fields: Cell[] = [{ text: row.club }, { text: formatDate(row.date) }, { text: row.event }];
   if ('imageCount' in row) {
     fields.push({ text: String(row.imageCount), number: row.imageCount });
   } else if (row.durationSeconds === null) {
