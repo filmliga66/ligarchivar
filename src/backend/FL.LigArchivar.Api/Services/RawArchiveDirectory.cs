@@ -57,10 +57,12 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
         return OpenWorkspace(name);
     }
 
+    public RawArchiveDirectory OpenDirectory(string name) =>
+        new(OpenHandle(Descriptor, name, DirectoryFlag | NoFollow | CloseOnExec), false);
+
     public RawArchiveDirectory OpenWorkspace(string name)
     {
-        var directory = new RawArchiveDirectory(OpenHandle(Descriptor, name,
-            DirectoryFlag | NoFollow | CloseOnExec), false);
+        var directory = OpenDirectory(name);
         var identity = directory.Identity;
         if (identity.Owner == geteuid() && (identity.Mode & 0x3f) == 0 && identity.Mount == Identity.Mount)
             return directory;
@@ -151,15 +153,21 @@ internal sealed class RawArchiveDirectory(SafeFileHandle handle, bool exclusive)
         workspace.Flush();
     }
 
-    public void MoveFileTo(string name, RawArchiveDirectory destination, string target)
+    public void MoveFileTo(string name, RawArchiveDirectory destination, string target) =>
+        MoveEntryTo(name, destination, target, "Die Datei konnte nicht ohne Überschreiben verschoben werden.");
+
+    public void RenameDirectory(string name, string target) =>
+        MoveEntryTo(name, this, target, "Der Ordner konnte nicht ohne Überschreiben umbenannt werden.");
+
+    private void MoveEntryTo(string name, RawArchiveDirectory destination, string target, string errorMessage)
     {
         // RENAME_NOREPLACE: no fallback to copy, overwrite or a check-then-rename.
         if (renameat2(Descriptor, name, destination.Descriptor, target, 1) != 0)
-            throw Failure("Die Datei konnte nicht ohne Überschreiben verschoben werden.");
+            throw Failure(errorMessage);
     }
 
-    public string? GetTargetConflict(string target) =>
-        TargetOccupants(target).FirstOrDefault();
+    public string? GetTargetConflict(string target, string? except = null) =>
+        TargetOccupants(target).FirstOrDefault(name => name != except);
 
     public int CountTargetOccupants(string target) => TargetOccupants(target).Count();
 

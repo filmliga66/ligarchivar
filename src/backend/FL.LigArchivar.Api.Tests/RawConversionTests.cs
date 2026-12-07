@@ -95,6 +95,9 @@ public sealed class RawConversionTests : IDisposable
             (await StartAsync(client, proposal)).StatusCode.Should().Be(HttpStatusCode.Conflict);
             (await client.PostAsJsonAsync("/api/events/rename?path=" + EventPath, new { startNumber = 1 }))
                 .StatusCode.Should().Be(HttpStatusCode.Conflict);
+            using var folderRename = await client.PostAsJsonAsync("/api/events/rename-folder?path=" + EventPath,
+                new RenameFolderRequestDto("A_2022-01-02_Neu"));
+            folderRename.StatusCode.Should().Be(HttpStatusCode.Conflict);
             (await client.DeleteAsync($"{Url}&id={job.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
             if (removeSkippedSource)
                 File.Delete(skippedSource);

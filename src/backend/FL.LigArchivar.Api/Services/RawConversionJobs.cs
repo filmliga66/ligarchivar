@@ -12,6 +12,7 @@ namespace FL.LigArchivar.Api.Services;
 public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore store, AdobeDngConverter converter,
     IConfiguration configuration, ILogger<RawConversionJobs> logger) : BackgroundService
 {
+    private const string WorkspacePrefix = ".ligarchivar-raw-";
     private const string StagedOriginal = "original.raw";
     private readonly byte[] _confirmationKey = RandomNumberGenerator.GetBytes(32);
     private readonly bool _exclusiveArchive = configuration.GetValue("RAW_EXCLUSIVE_ARCHIVE", false);
@@ -160,10 +161,9 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
     {
         if (!OperatingSystem.IsLinux())
             throw new IOException("Die RAW-Konvertierung ist nur unter Linux verfügbar.");
-        var resolved = archive.GetRawEvent(path);
-        if (resolved is null || resolved.Value.Directory.FilePrefix.Length == 0)
+        var eventDirectory = archive.GetCanonicalEvent(path);
+        if (eventDirectory is null || eventDirectory.FilePrefix.Length == 0)
             return null;
-        var eventDirectory = resolved.Value.Directory;
         using var directory = RawArchiveDirectory.Open(eventDirectory.Directory.FullName, _exclusiveArchive);
         eventDirectory.LoadChildren();
         var entries = RawConversionPlan.Create(eventDirectory);
@@ -420,7 +420,23 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
         }
     }
 
-    private static string WorkspaceName(Guid jobId, int index) => $".ligarchivar-raw-{jobId:N}-{index}";
+    private static string WorkspaceName(Guid jobId, int index) => $"{WorkspacePrefix}{jobId:N}-{index}";
+
+    internal static bool HasStagedOriginal(RawArchiveDirectory directory)
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(directory.OpenPath, $"{WorkspacePrefix}*-*"))
+        {
+            var name = Path.GetFileName(path);
+            var suffix = name.AsSpan(WorkspacePrefix.Length);
+            if (suffix.Length <= 33 || suffix[32] != '-' || !Guid.TryParseExact(suffix[..32], "N", out _)
+                || !int.TryParse(suffix[33..], out var index) || index < 0)
+                continue;
+            using var workspace = directory.OpenWorkspace(name);
+            if (workspace.Find(StagedOriginal) is not null)
+                return true;
+        }
+        return false;
+    }
 
     private static void RestoreSource(RawArchiveDirectory workspace, RawArchiveDirectory directory, string sourceName)
     {
@@ -473,12 +489,12 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
     {
         foreach (var (job, account) in store.InterruptedJobs())
         {
-            var resolved = archive.GetRawEvent(job.EventPath);
+            var resolved = archive.GetCanonicalEvent(job.EventPath);
             RawArchiveDirectory? directory = null;
             try
             {
                 if (resolved is not null && OperatingSystem.IsLinux())
-                    directory = RawArchiveDirectory.Open(resolved.Value.Directory.Directory.FullName, _exclusiveArchive);
+                    directory = RawArchiveDirectory.Open(resolved.Directory.FullName, _exclusiveArchive);
             }
             catch (IOException ex)
             {

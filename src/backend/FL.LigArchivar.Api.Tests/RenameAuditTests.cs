@@ -4,8 +4,10 @@ using System.IO.Abstractions.TestingHelpers;
 using System.Net;
 using System.Net.Http.Json;
 using FL.LigArchivar.Api.Models;
+using FL.LigArchivar.Api.Services;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace FL.LigArchivar.Api.Tests;
@@ -170,6 +172,64 @@ public class RenameAuditTests
         finally
         {
             directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FolderRenameSucceedsAndLogsIfTheAuditEntryCannotBeWritten()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        const string destinationName = "A_2018-05-01_Wanderung";
+        const string destinationPath = "Digitalfoto/2018/A-Albverein/" + destinationName;
+        var root = Directory.CreateTempSubdirectory("ligarchivar-folder-audit-");
+        try
+        {
+            var archive = Directory.CreateDirectory(Path.Combine(root.FullName, "archive"));
+            Directory.CreateDirectory(Path.Combine(archive.FullName, EventPath));
+            var audit = Path.Combine(root.FullName, "audit");
+            using var log = new AuditLogProvider();
+            await using var factory = new ArchiveApiFactory(new FileSystem(), new Dictionary<string, string?>
+            {
+                ["ARCHIVE_ROOT"] = archive.FullName,
+                ["AUTH_USERNAME"] = "test-user",
+                ["AUTH_PASSWORD"] = "test-password",
+            }, audit);
+            await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureLogging(logging =>
+                logging.AddProvider(log)));
+            using var client = host.CreateClient();
+            using var login = await client.PostAsJsonAsync("/api/auth/login",
+                new { username = "test-user", password = "test-password" });
+            login.EnsureSuccessStatusCode();
+            host.Services.GetRequiredService<RenameAuditStore>().CheckWritable();
+            using (var connection = new SqliteConnection($"Data Source={audit}/rename-audit.sqlite;Pooling=False"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = """
+                    CREATE TRIGGER reject_folder BEFORE INSERT ON audit_entries WHEN NEW.rename_mode = 'folder'
+                    BEGIN
+                        SELECT RAISE(FAIL, 'simulated audit write failure');
+                    END;
+                    """;
+                command.ExecuteNonQuery();
+            }
+
+            using var response = await client.PostAsJsonAsync($"/api/events/rename-folder?path={EventPath}",
+                new RenameFolderRequestDto(destinationName));
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            Directory.Exists(Path.Combine(archive.FullName, destinationPath)).Should().BeTrue();
+            Directory.Exists(Path.Combine(archive.FullName, EventPath)).Should().BeFalse();
+            (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
+            var fallback = log.Errors.Should().ContainSingle().Subject;
+            fallback["Account"].Should().Be("test-user");
+            fallback["SourcePath"].Should().Be(EventPath);
+            fallback["DestinationPath"].Should().Be(destinationPath);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { TreeNodeDto } from '../types/archive';
 import type { OverviewSelection } from '../types/yearOverview';
+import { FolderRenameDialog } from './FolderRenameDialog';
 import styles from './ArchiveTree.module.css';
 
 interface ArchiveTreeProps {
@@ -8,6 +9,7 @@ interface ArchiveTreeProps {
   selectedPath: string | null;
   onSelectEvent: (path: string) => void;
   onSelectOverview: (selection: OverviewSelection) => void;
+  onFolderRenamed: (oldPath: string, newPath: string) => void;
   onReload?: () => void;
   isReloading?: boolean;
 }
@@ -31,8 +33,11 @@ function collectBranchPaths(nodes: TreeNodeDto[]): string[] {
   return paths;
 }
 
-export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onSelectOverview, onReload, isReloading }: ArchiveTreeProps) {
+export function ArchiveTree({
+  nodes, selectedPath, onSelectEvent, onSelectOverview, onFolderRenamed, onReload, isReloading,
+}: ArchiveTreeProps) {
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(new Set());
+  const [renameTarget, setRenameTarget] = useState<TreeNodeDto | null>(null);
   const sortedNodes = useMemo(() => sortTree(nodes), [nodes]);
 
   function handleToggle(path: string) {
@@ -88,12 +93,21 @@ export function ArchiveTree({ nodes, selectedPath, onSelectEvent, onSelectOvervi
             selectedPath={selectedPath}
             onSelectEvent={onSelectEvent}
             onSelectOverview={onSelectOverview}
+            onRename={setRenameTarget}
             expandedPaths={expandedPaths}
             onToggle={handleToggle}
             depth={0}
           />
         ))}
       </ul>
+      {renameTarget && (
+        <FolderRenameDialog
+          name={renameTarget.name}
+          path={renameTarget.path}
+          onClose={() => setRenameTarget(null)}
+          onRenamed={onFolderRenamed}
+        />
+      )}
     </div>
   );
 }
@@ -103,12 +117,15 @@ interface TreeNodeProps {
   selectedPath: string | null;
   onSelectEvent: (path: string) => void;
   onSelectOverview: (selection: OverviewSelection) => void;
+  onRename: (node: TreeNodeDto) => void;
   expandedPaths: ReadonlySet<string>;
   onToggle: (path: string) => void;
   depth: number;
 }
 
-function TreeNode({ node, selectedPath, onSelectEvent, onSelectOverview, expandedPaths, onToggle, depth }: TreeNodeProps) {
+function TreeNode({
+  node, selectedPath, onSelectEvent, onSelectOverview, onRename, expandedPaths, onToggle, depth,
+}: TreeNodeProps) {
   const expanded = expandedPaths.has(node.path);
   const hasChildren = node.children && node.children.length > 0;
   const isSelected = node.path === selectedPath;
@@ -186,6 +203,17 @@ function TreeNode({ node, selectedPath, onSelectEvent, onSelectOverview, expande
             Jahresübersicht
           </button>
         )}
+        {isEvent && (
+          <button
+            type="button"
+            className={styles.treeBtn}
+            title="Ordner umbenennen"
+            aria-label={`Ordner umbenennen: ${node.name}`}
+            onClick={() => onRename(node)}
+          >
+            <span aria-hidden="true">✎</span>
+          </button>
+        )}
       </div>
 
       {hasChildren && expanded && (
@@ -197,6 +225,7 @@ function TreeNode({ node, selectedPath, onSelectEvent, onSelectOverview, expande
               selectedPath={selectedPath}
               onSelectEvent={onSelectEvent}
               onSelectOverview={onSelectOverview}
+              onRename={onRename}
               expandedPaths={expandedPaths}
               onToggle={onToggle}
               depth={depth + 1}

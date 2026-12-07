@@ -3,6 +3,8 @@ using System.Text.Json;
 using FL.LigArchivar.Api.Models;
 using FL.LigArchivar.Core.Data;
 using Microsoft.Data.Sqlite;
+using FileState = FL.LigArchivar.Api.Models.RawConversionFileState;
+using SourceStatus = FL.LigArchivar.Api.Models.RawConversionSourceStatus;
 
 namespace FL.LigArchivar.Api.Services;
 
@@ -110,6 +112,38 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
             jobs.Add((ReadJob(connection, rows), rows.GetString(2)));
         return jobs.ToArray();
     }
+
+    internal bool HasUnresolvedJob(string source, string destination)
+    {
+        using var connection = OpenRead();
+        if (connection is null)
+            return false;
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT id, event_path, account, version, state, message FROM raw_jobs
+            WHERE event_path IN ($source, $destination)
+            """;
+        command.Parameters.AddWithValue("$source", source);
+        command.Parameters.AddWithValue("$destination", destination);
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            if (rows.GetString(4) is not ("completed" or "cancelled" or "interrupted")
+                || ReadJob(connection, rows).Files.Any(HasUnresolvedResult))
+                return true;
+        }
+        return false;
+    }
+
+    // A job can finish with an unknown original or an uncertain DNG publication.
+    private static bool HasUnresolvedResult(RawConversionFileDto file) => file.State switch
+    {
+        FileState.Failed or FileState.Skipped => file.SourceStatus is not (SourceStatus.Retained or SourceStatus.Unknown),
+        FileState.Created => file.SourceStatus != SourceStatus.Removed
+            && (file.SourceStatus != SourceStatus.Retained || file.Reason is null),
+        FileState.Interrupted => file.SourceStatus != SourceStatus.Retained || file.VerifiedSha256 is not null,
+        _ => true,
+    };
 
     public RawConversionJobDto? Get(string eventPath, string account, Guid? id = null)
     {

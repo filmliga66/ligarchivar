@@ -344,8 +344,7 @@ public partial class EventDirectory : IFileSystemItem
         var actualDay = match.Groups[4].Value;
         var actualEventName = match.Groups[5].Value;
 
-        var isValid = match.Success && parent.GetClubChar() == actualClubChar && parent.GetYear() == actualYear
-            && Patterns.IsValidDate(match);
+        var isValid = IsValidName(match, parent);
 
         // Every directory below a club is an event and remains browsable even if its name could not be parsed.
         directory = new EventDirectory(
@@ -354,6 +353,13 @@ public partial class EventDirectory : IFileSystemItem
             logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         return true;
     }
+
+    public static bool IsValidName(string? name, IFileSystemItem? parent) =>
+        name is not null && IsValidName(EventNamePattern().Match(name), parent);
+
+    private static bool IsValidName(Match match, IFileSystemItem? parent) =>
+        match.Success && parent.GetClubChar() == match.Groups[1].Value && parent.GetYear() == match.Groups[2].Value
+        && Patterns.IsValidDate(match);
 
     [GeneratedRegex(Patterns.EventDirectory)]
     private static partial Regex EventNamePattern();

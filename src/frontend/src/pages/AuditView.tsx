@@ -14,6 +14,7 @@ const modes: Record<AuditMode, string> = {
   date: 'Nach Dateidatum',
   sequential: 'Fortlaufend',
   raw: 'RAW zu DNG',
+  folder: 'Ordner umbenannt',
 };
 
 const actions: Record<AuditAction, string> = {
@@ -52,7 +53,11 @@ function AuditList() {
               <a href={`/protokoll/${operation.operationId}`}>
                 <time dateTime={operation.startedUtc}>{dateFormat.format(new Date(operation.startedUtc))} UTC</time>
               </a>
-              <span>{operation.account} · {modes[operation.renameMode]} · {operation.entryCount} {operation.renameMode === 'raw' ? 'Protokolleinträge' : 'Dateiänderungen'}</span>
+              <span>
+                {operation.account} · {modes[operation.renameMode]} · {operation.entryCount}{' '}
+                {operation.renameMode === 'raw' ? 'Protokolleinträge'
+                  : operation.renameMode === 'folder' ? 'Ordneränderung' : 'Dateiänderungen'}
+              </span>
               <code>{operation.operationId}</code>
             </li>
           ))}
@@ -99,7 +104,7 @@ function AuditOperation({ operationId }: { operationId: string }) {
           <p>{first.account} · {modes[first.renameMode]}</p>
           {raw.data && <RawConversionResult job={raw.data} />}
           <div className={styles.table}>
-            <table aria-label="Protokollierte Dateiänderungen">
+            <table aria-label={first.renameMode === 'folder' ? 'Protokollierte Ordneränderung' : 'Protokollierte Dateiänderungen'}>
               <thead>
                 <tr><th>Zeit (UTC)</th><th>Aktion</th><th>Quellpfad</th><th>Zielpfad</th></tr>
               </thead>
