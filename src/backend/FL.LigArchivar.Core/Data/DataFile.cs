@@ -24,16 +24,17 @@ public class DataFile
     {
         _inner = file;
 
-        var name = file.FileSystem.Path.GetFileNameWithoutExtension(file.FullName);
-        var separator = name.LastIndexOf('_');
-        Property = separator < 0 ? string.Empty : ReadProperty(name.AsSpan(separator + 1));
-        Name = Property.Length == 0 ? name : name[..separator];
         Extension = _inner.Extension;
+        Stem = file.FileSystem.Path.GetFileNameWithoutExtension(file.FullName);
+        var separator = Stem.LastIndexOf('_');
+        Property = separator < 0 ? string.Empty : ReadProperty(Stem.AsSpan(separator + 1));
+        Name = Property.Length == 0 ? Stem : Stem[..separator];
     }
 
     public string Name { get; }
     public string Property { get; }
     public string Extension { get; }
+    internal string Stem { get; }
 
     public string NameWithExtension => _inner.Name;
     public string FullName => _inner.FullName;

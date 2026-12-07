@@ -130,8 +130,9 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
     }
 
     internal HashSet<string> FindProtectedDngs(string directoryPath, RenamePlan plan, bool physicalFiles,
-        bool allowInitialization)
+        bool allowInitialization, out bool needsInitialization)
     {
+        needsInitialization = false;
         var protectedPaths = new HashSet<string>(StringComparer.Ordinal);
         if (!physicalFiles)
             return protectedPaths;
@@ -170,12 +171,12 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
                 }
                 if (!registered && entry.DestinationPath is null && !checkedHistory)
                 {
-                    if (connection is not null)
-                        CheckProvenanceHistory(connection);
-                    else if (allowInitialization)
-                        Initialize();
-                    else
+                    if (connection is null && !allowInitialization)
                         throw new IOException("Der DNG-Herkunftsspeicher ist nicht verfügbar.");
+
+                    CheckProvenanceHistory(connection);
+                    // The caller can initialize the store once the entire rename plan has passed preflight.
+                    needsInitialization = connection is null;
                     checkedHistory = true;
                 }
                 if (directory is not null && original != directory.Find(name))

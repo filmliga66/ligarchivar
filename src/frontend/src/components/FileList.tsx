@@ -16,6 +16,8 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
   const sortedFiles = useMemo(() => {
     const sorted = [...event.files].sort((a, b) => {
       if (sortMode === 'date') {
+        if (a.lastWriteTimeUtc === null) return b.lastWriteTimeUtc === null ? 0 : 1;
+        if (b.lastWriteTimeUtc === null) return -1;
         return (
           new Date(a.lastWriteTimeUtc).getTime() - new Date(b.lastWriteTimeUtc).getTime()
         );
@@ -23,7 +25,7 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
       return a.name.localeCompare(b.name);
     });
     // Notify parent of current order
-    onOrderChange(sorted.map((f) => f.name));
+    onOrderChange(sorted.filter((f) => !f.xmpUnassignedReason).map((f) => f.name));
     return sorted;
   // onOrderChange is stable (passed from parent) — only re-run when files or sortMode changes
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,7 +81,7 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
           </thead>
           <tbody>
             {sortedFiles.map((file) => (
-              <FileRow key={file.name} file={file} formatDate={formatDate} />
+              <FileRow key={`${file.xmpUnassignedReason ?? 'group'}:${file.name}`} file={file} formatDate={formatDate} />
             ))}
           </tbody>
         </table>
@@ -94,17 +96,33 @@ interface FileRowProps {
 }
 
 function FileRow({ file, formatDate }: FileRowProps) {
+  const reason = file.xmpUnassignedReason;
   const rowClass = [
     styles.tr,
     !file.isValid ? styles.invalidRow : '',
-    file.isOrphaned ? styles.orphanedRow : '',
+    file.isOrphaned || reason ? styles.orphanedRow : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   return (
     <tr className={rowClass}>
-      <td className={styles.td}>{file.name}</td>
+      <td className={styles.td}>
+        {file.name}
+        {file.sidecars.length > 0 && (
+          <details className={styles.sidecars}>
+            <summary>{file.sidecars.length} × XMP</summary>
+            <ul>
+              {file.sidecars.map((sidecar) => (
+                <li key={sidecar.name}>
+                  {sidecar.name}
+                  {!sidecar.isValid && <span className={styles.statusInvalid}> (ungültiger Dateiname)</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </td>
       <td className={styles.td}>
         {[...new Set(file.extensions)].map((ext) => (
           <span key={ext} className={styles.tag}>
@@ -119,19 +137,24 @@ function FileRow({ file, formatDate }: FileRowProps) {
           </span>
         ))}
       </td>
-      <td className={styles.td}>{formatDate(file.lastWriteTimeUtc)}</td>
+      <td className={styles.td}>{file.lastWriteTimeUtc ? formatDate(file.lastWriteTimeUtc) : '—'}</td>
       <td className={styles.td}>
+        {reason && (
+          <span className={styles.statusOrphaned}>
+            Nicht zugeordnet: {reason === 'Ambiguous' ? 'Mehrdeutiger Treffer' : 'Kein passendes Medium'}
+          </span>
+        )}
         {file.isOrphaned && (
           <span className={styles.statusOrphaned} title="Enthält nur DNG-Dateien; Löschen beim Umbenennen nur nach Bestätigung">
             nur DNG
           </span>
         )}
-        {!file.isValid && !file.isOrphaned && (
+        {!file.isValid && !file.isOrphaned && !reason && (
           <span className={styles.statusInvalid} title="Ungültiger Dateiname">
             ungültig
           </span>
         )}
-        {file.isValid && !file.isOrphaned && (
+        {file.isValid && !file.isOrphaned && !reason && (
           <span className={styles.statusOk}>ok</span>
         )}
       </td>

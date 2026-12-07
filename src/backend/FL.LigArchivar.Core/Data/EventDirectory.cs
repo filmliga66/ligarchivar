@@ -49,32 +49,56 @@ public partial class EventDirectory : IFileSystemItem
     public string EventName { get; }
     public string FilePrefix { get; }
     public IImmutableList<DataFiles> Children { get; private set; }
+    public IImmutableList<UnassignedXmpSidecar> UnassignedSidecars { get; private set; } =
+        ImmutableList<UnassignedXmpSidecar>.Empty;
 
     public void LoadChildren()
     {
-        var files = Directory.GetFiles();
+        (Children, UnassignedSidecars) = GroupFiles(Directory.GetFiles().Select(file => new DataFile(file)));
+    }
+
+    private (IImmutableList<DataFiles> Groups, IImmutableList<UnassignedXmpSidecar> Unassigned)
+        GroupFiles(IEnumerable<DataFile> files)
+    {
         var groups = new Dictionary<string, DataFiles>(StringComparer.OrdinalIgnoreCase);
         var children = ImmutableList.CreateBuilder<DataFiles>();
+        var sidecars = new List<DataFile>();
 
         foreach (var file in files)
         {
-            var instance = new DataFile(file);
-            if (!groups.TryGetValue(instance.Name, out var existing))
+            if (XmpAssociation.IsSidecar(file))
             {
-                var dataFiles = new DataFiles(instance, this);
-                groups.Add(instance.Name, dataFiles);
+                sidecars.Add(file);
+            }
+            else if (!groups.TryGetValue(file.Name, out var existing))
+            {
+                var dataFiles = new DataFiles(file, this);
+                groups.Add(file.Name, dataFiles);
                 children.Add(dataFiles);
             }
             else
             {
-                existing.AddFile(instance);
+                existing.AddFile(file);
             }
         }
 
-        Children = children.ToImmutable();
+        var unassigned = ImmutableList.CreateBuilder<UnassignedXmpSidecar>();
+        if (sidecars.Count > 0)
+        {
+            var associations = new XmpAssociation(children);
+            foreach (var sidecar in sidecars)
+            {
+                var isValid = DataFiles.IsValidFileName(sidecar, this);
+                if (associations.Attach(sidecar, isValid) is { } reason)
+                    unassigned.Add(new(sidecar, isValid, reason));
+            }
+        }
+
+        return (children.ToImmutable(), unassigned.ToImmutable());
     }
 
-    public RenamePlan PlanRename(int startNumber, IReadOnlyList<string>? fileOrder = null)
+    public RenamePlan PlanRename(int startNumber, IReadOnlyList<string>? fileOrder = null,
+        Func<RenamePlan, IReadOnlySet<string>>? findProtectedDngs = null)
     {
         EnsureValidNameForRename();
         if (startNumber is < MinStartNumber or > MaxFileNumber)
@@ -93,16 +117,17 @@ public partial class EventDirectory : IFileSystemItem
 
         var targets = new RenameTargets(Directory);
         var number = startNumber;
-        return new RenamePlan(Directory.FullName, groups.Select(group =>
+        var entries = groups.Select(group =>
         {
-            var baseName = group.IsDngOnly ? null : FormattableString.Invariant($"{FilePrefix}{number++:000}");
-            var entries = group.PlanDestinations(baseName).ToImmutableArray();
-            targets.Reserve(entries);
-            return entries;
-        }).ToImmutableArray());
+            var baseName = group.IsDngDeletionCandidate ? null : FormattableString.Invariant($"{FilePrefix}{number++:000}");
+            var groupEntries = group.PlanDestinations(baseName);
+            targets.Reserve(groupEntries);
+            return groupEntries;
+        }).ToImmutableArray();
+        return CompleteRenamePlan(entries, findProtectedDngs);
     }
 
-    public RenamePlan PlanRenameByDateTime()
+    public RenamePlan PlanRenameByDateTime(Func<RenamePlan, IReadOnlySet<string>>? findProtectedDngs = null)
     {
         EnsureValidNameForRename();
         var targets = new RenameTargets(Directory);
@@ -116,9 +141,9 @@ public partial class EventDirectory : IFileSystemItem
         // Reserve all matching date names first, irrespective of filesystem order.
         foreach (var group in groups)
         {
-            if (group.IsDngOnly)
+            if (group.IsDngDeletionCandidate)
             {
-                planned.Add(group, group.PlanDestinations(null).ToImmutableArray());
+                planned.Add(group, group.PlanDestinations(null));
                 continue;
             }
 
@@ -129,7 +154,7 @@ public partial class EventDirectory : IFileSystemItem
                 continue;
             }
 
-            var entries = group.Files.Select(file => new RenameEntry(file.FullName, file.FullName)).ToImmutableArray();
+            var entries = group.AllFiles().Select(file => new RenameEntry(file.FullName, file.FullName)).ToImmutableArray();
             targets.Reserve(entries);
             planned.Add(group, entries);
         }
@@ -139,7 +164,7 @@ public partial class EventDirectory : IFileSystemItem
             for (var suffix = 1; ; suffix++)
             {
                 var candidate = suffix == 1 ? dateName : FormattableString.Invariant($"{dateName}_{suffix}");
-                var entries = group.PlanDestinations(candidate).ToImmutableArray();
+                var entries = group.PlanDestinations(candidate);
                 // Changing the base name can never fix duplicate destinations within a group.
                 targets.EnsureDistinct(entries);
                 if (usedNames.Contains(candidate) || !targets.TryReserve(entries, out _))
@@ -151,7 +176,59 @@ public partial class EventDirectory : IFileSystemItem
             }
         }
 
-        return new RenamePlan(Directory.FullName, groups.Select(group => planned[group]).ToImmutableArray());
+        return CompleteRenamePlan(groups.Select(group => planned[group]).ToImmutableArray(), findProtectedDngs);
+    }
+
+    private RenamePlan CompleteRenamePlan(ImmutableArray<ImmutableArray<RenameEntry>> groups,
+        Func<RenamePlan, IReadOnlySet<string>>? findProtectedDngs)
+    {
+        var plan = new RenamePlan(Directory.FullName, groups);
+        if (findProtectedDngs is not null)
+        {
+            var protectedDngs = findProtectedDngs(plan);
+            if (plan.HasDeletions && protectedDngs.Count > 0)
+                plan = plan.PreserveFiles(protectedDngs);
+        }
+
+        ValidateXmpAssociations(plan);
+        return plan;
+    }
+
+    private void ValidateXmpAssociations(RenamePlan plan)
+    {
+        var assigned = Children.SelectMany(group => group.Sidecars).ToArray();
+        if (assigned.Length == 0 && UnassignedSidecars.Count == 0)
+            return;
+
+        var destinations = plan.Entries.ToDictionary(entry => entry.SourcePath, entry => entry.DestinationPath);
+        string? FinalPath(DataFile file) => destinations.GetValueOrDefault(file.FullName, file.FullName);
+
+        // Re-run the same grouping and matching on the paths that would exist after the complete plan,
+        // including files left in place. FileInfo construction does not touch the target files.
+        var resultingFiles = Children.SelectMany(group => group.AllFiles())
+            .Concat(UnassignedSidecars.Select(sidecar => sidecar.File))
+            .Select(FinalPath).OfType<string>()
+            .Select(path => new DataFile(Directory.FileSystem.FileInfo.New(path)));
+        var (result, _) = GroupFiles(resultingFiles);
+        var resultingSidecars = result.SelectMany(group => group.Sidecars)
+            .ToDictionary(sidecar => sidecar.File.FullName);
+
+        foreach (var sidecar in UnassignedSidecars)
+        {
+            if (resultingSidecars.ContainsKey(sidecar.File.FullName))
+                throw new RenameException(
+                    $"Die bisher nicht zugeordnete XMP-Begleitdatei '{sidecar.File.NameWithExtension}' würde einem Medium zugeordnet.");
+        }
+
+        foreach (var sidecar in assigned)
+        {
+            var targetFiles = sidecar.TargetFiles.Select(FinalPath).ToHashSet();
+            if (!resultingSidecars.TryGetValue(FinalPath(sidecar.File)!, out var resultingSidecar)
+                || sidecar.ReferenceKind != resultingSidecar.ReferenceKind
+                || !targetFiles.SetEquals(resultingSidecar.TargetFiles.Select(file => file.FullName)))
+                throw new RenameException(
+                    $"Die XMP-Zuordnung für '{sidecar.File.NameWithExtension}' würde verloren gehen oder sich ändern.");
+        }
     }
 
     public void ExecuteRename(RenamePlan plan, bool allowDngDeletion = false, ILogger? logger = null,
@@ -222,7 +299,7 @@ public partial class EventDirectory : IFileSystemItem
         GetRenameStartRange(GetAdditionalNumbers(Children.Where(group => !group.IsIgnored)));
 
     private static int GetAdditionalNumbers(IEnumerable<DataFiles> groups) =>
-        Math.Max(0, groups.Count(group => !group.IsDngOnly) - 1);
+        Math.Max(0, groups.Count(group => !group.IsDngDeletionCandidate) - 1);
 
     private static RenameStartRange GetRenameStartRange(int additionalNumbers) =>
         new(MinStartNumber, Math.Max(0, MaxFileNumber - additionalNumbers));

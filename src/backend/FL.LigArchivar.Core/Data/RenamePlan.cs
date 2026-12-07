@@ -16,7 +16,7 @@ public sealed class RenamePlan
     public IEnumerable<RenameEntry> Entries => Groups.SelectMany(group => group);
     public bool HasDeletions => Entries.Any(entry => entry.DestinationPath is null);
 
-    public RenamePlan PreserveFiles(IReadOnlySet<string> paths) =>
+    internal RenamePlan PreserveFiles(IReadOnlySet<string> paths) =>
         new(DirectoryPath, Groups.Select(group => group.Select(entry =>
             entry.DestinationPath is null && paths.Contains(entry.SourcePath)
                 ? entry with { DestinationPath = entry.SourcePath }

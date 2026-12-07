@@ -8,10 +8,6 @@ namespace FL.LigArchivar.Api.Services;
 public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration configuration, VideoDurationProbe probe)
 {
     private static readonly HashSet<string> PhotoExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg" };
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mts", ".m2ts", ".ts", ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".mpg", ".mpeg", ".vob", ".mxf", ".wmv",
-    };
     private static readonly StringComparer NameOrder = StringComparer.Create(CultureInfo.GetCultureInfo("de"), false);
     private readonly string _archiveRoot = configuration["ARCHIVE_ROOT"] ?? "/archive";
 
@@ -22,7 +18,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
 
     public YearOverviewDto<PhotoOverviewRowDto>? GetPhotos(string year, CancellationToken cancellationToken)
     {
-        var (events, invalidEvents) = Scan("Digitalfoto", year, PhotoExtensions, cancellationToken);
+        var (events, invalidEvents) = Scan("Digitalfoto", year, PhotoExtensions.Contains, cancellationToken);
         return events is null ? null : new(events.Select(entry =>
             new PhotoOverviewRowDto(entry.Club, entry.Date, entry.Name, entry.Files.Length)).ToArray(), invalidEvents);
     }
@@ -30,7 +26,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
     public async Task<YearOverviewDto<VideoOverviewRowDto>?> GetVideosAsync(string year, Action<int> reportTotal,
         Action reportChecked, CancellationToken cancellationToken)
     {
-        var (events, invalidEvents) = Scan("Video", year, VideoExtensions, cancellationToken);
+        var (events, invalidEvents) = Scan("Video", year, VideoFileFormats.IsVideo, cancellationToken);
         if (events is null)
             return null;
 
@@ -57,7 +53,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
         return new(rows, invalidEvents);
     }
 
-    private (OverviewEvent[]? Events, int InvalidEvents) Scan(string asset, string year, HashSet<string> extensions,
+    private (OverviewEvent[]? Events, int InvalidEvents) Scan(string asset, string year, Func<string, bool> matchesExtension,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -87,7 +83,7 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
                 foreach (var file in entry.Directory.EnumerateFiles())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (extensions.Contains(file.Extension))
+                    if (matchesExtension(file.Extension))
                         files.Add(file.FullName);
                 }
                 events.Add(new(club.Name, $"{entry.Year}-{entry.Month}-{entry.Day}", entry.EventName, files.ToArray()));

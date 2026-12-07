@@ -12,6 +12,8 @@ public static class RawConversionPlan
         ".pef", ".qtk", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f",
     };
 
+    internal static bool IsRawCandidate(string extension) => RawExtensions.Contains(extension);
+
     public static RawConversionEntry[] Create(EventDirectory eventDirectory)
     {
         var directory = eventDirectory.Directory;
@@ -20,7 +22,7 @@ public static class RawConversionPlan
             .Select(info => info.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidates = eventDirectory.Children.SelectMany(group => group.Files)
-            .Where(file => RawExtensions.Contains(file.Extension))
+            .Where(file => IsRawCandidate(file.Extension))
             .Select(file => new
             {
                 Source = file,

@@ -107,13 +107,31 @@ public sealed class ArchiveService : IDisposable
                 return new RenameFailure(StatusCodes.Status404NotFound, "Die Veranstaltung wurde nicht gefunden.");
 
             eventDir.LoadChildren();
+            HashSet<string> protectedDngs = [];
+            var needsProvenanceInitialization = false;
+            IReadOnlySet<string> FindProtectedDngs(RenamePlan candidate)
+            {
+                protectedDngs = _rawStore.FindProtectedDngs(eventDir.Directory.FullName, candidate,
+                    _fileSystem is FileSystem, allowInitialization: confirmationToken is null, out needsProvenanceInitialization);
+                return protectedDngs;
+            }
+
             var plan = startNumber is int number
-                ? eventDir.PlanRename(number, fileOrder)
-                : eventDir.PlanRenameByDateTime();
-            var protectedDngs = _rawStore.FindProtectedDngs(eventDir.Directory.FullName, plan,
-                _fileSystem is FileSystem, allowInitialization: confirmationToken is null);
-            if (plan.HasDeletions)
-                plan = plan.PreserveFiles(protectedDngs);
+                ? eventDir.PlanRename(number, fileOrder, FindProtectedDngs)
+                : eventDir.PlanRenameByDateTime(FindProtectedDngs);
+            if (needsProvenanceInitialization)
+            {
+                try
+                {
+                    _rawStore.Initialize();
+                }
+                catch (Exception ex) when (ex is not RawProvenanceUnavailable && ex is IOException or UnauthorizedAccessException)
+                {
+                    throw new RawProvenanceUnavailable(
+                        "Der DNG-Herkunftsspeicher konnte nicht eingerichtet werden. Es wurde keine Datei geändert.", ex);
+                }
+            }
+
             var confirmed = false;
             if (plan.HasDeletions)
             {
@@ -316,9 +334,14 @@ public sealed class ArchiveService : IDisposable
                 f.Files.Select(fi => fi.Extension).ToArray(),
                 f.Files.Select(fi => fi.Property).Where(p => !string.IsNullOrEmpty(p)).ToArray(),
                 f.IsValid,
-                f.IsDngOnly,
-                f.Files.Count > 0 ? f.Files[0].LastWriteTimeUtc : DateTime.MinValue
+                f.IsDngDeletionCandidate,
+                f.Files[0].LastWriteTimeUtc,
+                f.Sidecars.Select(sidecar =>
+                    new XmpSidecarDto(sidecar.File.NameWithExtension, sidecar.IsValid, sidecar.ReferenceKind)).ToArray()
             ))
+            .Concat(eventDir.UnassignedSidecars.Select(sidecar => new FileGroupDto(
+                sidecar.File.NameWithExtension, [sidecar.File.Extension], [], sidecar.IsValid, false,
+                null, [], sidecar.Reason)))
             .ToArray();
 
         return new EventDetailDto(

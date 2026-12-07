@@ -28,7 +28,17 @@ public record FileGroupDto(
     string[] Properties,
     bool IsValid,
     bool IsOrphaned,
-    DateTime LastWriteTimeUtc
+    DateTime? LastWriteTimeUtc,
+    XmpSidecarDto[] Sidecars,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<XmpUnassignedReason>))]
+    XmpUnassignedReason? XmpUnassignedReason = null
+);
+
+public record XmpSidecarDto(
+    string Name,
+    bool IsValid,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<XmpReferenceKind>))]
+    XmpReferenceKind ReferenceKind
 );
 
 public record RenameRequestDto(int StartNumber, string[]? FileOrder = null, string? ConfirmationToken = null);

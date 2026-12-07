@@ -600,7 +600,10 @@ public class EventDirectoryTests
     {
         var (_, eventDir) = CreateEvent(new() { [name] = "file" });
 
-        eventDir.Children.Should().ContainSingle().Which.IsValid.Should().Be(isValid);
+        if (name.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase))
+            eventDir.UnassignedSidecars.Should().ContainSingle().Which.IsValid.Should().Be(isValid);
+        else
+            eventDir.Children.Should().ContainSingle().Which.IsValid.Should().Be(isValid);
     }
 
     [Theory]
