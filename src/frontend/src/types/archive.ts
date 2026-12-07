@@ -16,7 +16,15 @@ export interface FileGroupDto {
   properties: string[];
   isValid: boolean;
   isOrphaned: boolean;
-  lastWriteTimeUtc: string; // ISO 8601 string from JSON
+  lastWriteTimeUtc: string | null; // ISO 8601 string from JSON
+  sidecars: XmpSidecarDto[];
+  xmpUnassignedReason: 'NoMatchingMedia' | 'Ambiguous' | null;
+}
+
+export interface XmpSidecarDto {
+  name: string;
+  isValid: boolean;
+  referenceKind: 'FileName' | 'GroupName' | 'VariantStem';
 }
 
 export interface EventDetailDto {

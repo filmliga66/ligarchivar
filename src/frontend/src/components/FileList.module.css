@@ -116,6 +116,21 @@
   margin-right: 0.2rem;
 }
 
+.sidecars {
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.sidecars summary {
+  cursor: pointer;
+  color: var(--color-text-muted);
+}
+
+.sidecars ul {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
 .statusOk {
   color: var(--color-success);
   font-size: 0.75rem;

@@ -9,8 +9,10 @@ const event: EventDetailDto = {
   isInPictures: true,
   renameStartRange: { min: 1, max: 998 },
   files: [
-    { name: 'f2026-0001', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false, lastWriteTimeUtc: '2026-06-02T10:00:00Z' },
-    { name: 'f2026-0002', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false, lastWriteTimeUtc: '2026-06-01T10:00:00Z' },
+    { name: 'f2026-0001', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false,
+      lastWriteTimeUtc: '2026-06-02T10:00:00Z', sidecars: [], xmpUnassignedReason: null },
+    { name: 'f2026-0002', extensions: ['jpg'], properties: [], isValid: true, isOrphaned: false,
+      lastWriteTimeUtc: '2026-06-01T10:00:00Z', sidecars: [], xmpUnassignedReason: null },
   ],
 };
 
@@ -119,6 +121,52 @@ test('renumbering uses the displayed file order and shows the new names', async 
 
   await expect(fileNames).toHaveText(['f2026-0042', 'f2026-0043']);
   await expect(page.getByRole('status')).toContainText('2 Dateien umbenannt, 0 DNG-Dateien gelöscht.');
+});
+
+test('XMP details stay in the media row and unassigned XMPs have no media date', async ({ page }) => {
+  const [photo, video] = event.files;
+  const photoWithXmp = {
+    ...photo,
+    isValid: false,
+    extensions: ['.JPG', '.DNG'],
+    sidecars: [
+      { name: `${photo.name}.JPG.xmp`, isValid: true, referenceKind: 'FileName' },
+      { name: `${photo.name.toUpperCase()}.XMP`, isValid: false, referenceKind: 'GroupName' },
+    ],
+  } satisfies EventDetailDto['files'][number];
+  const orphan = {
+    ...photo,
+    name: 'fehlendes.MP4.xmp',
+    extensions: ['.xmp'],
+    lastWriteTimeUtc: null,
+    xmpUnassignedReason: 'NoMatchingMedia',
+  } satisfies EventDetailDto['files'][number];
+  await openEvent(page, () => { throw new Error('Viewing XMP files must not submit a rename'); }, {
+    ...event,
+    files: [orphan, photoWithXmp, video, { ...orphan, name: 'mehrdeutig.xmp', xmpUnassignedReason: 'Ambiguous' }],
+  });
+
+  const photoRow = page.getByRole('row').filter({ hasText: photo.name });
+  const sidecar = photoRow.getByRole('listitem').filter({ hasText: '.JPG.xmp' });
+  await expect(sidecar).toBeHidden();
+  await photoRow.getByText('2 × XMP', { exact: true }).click();
+  await expect(photoRow.getByRole('listitem')).toHaveText([
+    `${photo.name}.JPG.xmp`,
+    `${photo.name.toUpperCase()}.XMP (ungültiger Dateiname)`,
+  ]);
+  await expect(photoRow.getByRole('cell', { name: 'ungültig', exact: true })).toBeVisible();
+  await expect(photoRow.getByRole('cell').nth(1)).toHaveText('.JPG.DNG');
+  await expect(photoRow.getByRole('cell').nth(3)).toContainText('02.06.2026');
+  const unassignedRow = page.getByRole('row').filter({ hasText: orphan.name });
+  await expect(unassignedRow.getByRole('cell').nth(3)).toHaveText('—');
+  await expect(unassignedRow).toContainText('Nicht zugeordnet: Kein passendes Medium');
+  await expect(page.getByRole('row').filter({ hasText: 'mehrdeutig.xmp' }))
+    .toContainText('Nicht zugeordnet: Mehrdeutiger Treffer');
+
+  await page.getByRole('button', { name: 'Datum', exact: true }).click();
+  await expect(page.getByRole('row').nth(1)).toContainText(video.name);
+  await expect(page.getByRole('row').nth(2)).toContainText(photo.name);
+  await expect(page.getByRole('row')).toHaveCount(5);
 });
 
 test('a missing audit entry reports the operation ID and reloads the files that did change', async ({ page }) => {

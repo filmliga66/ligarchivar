@@ -3,6 +3,7 @@ using System.IO.Abstractions.TestingHelpers;
 using System.Net;
 using System.Net.Http.Json;
 using FL.LigArchivar.Api.Models;
+using FL.LigArchivar.Core.Data;
 
 namespace FL.LigArchivar.Api.Tests;
 
@@ -65,6 +66,83 @@ public class RenameConfirmationTests
             [$"{newName}.jpg"] = "photo",
             [$"{newName}.dng"] = "matching raw",
         });
+    }
+
+    [Theory]
+    [InlineData(false, "A_2018-05-01_001")]
+    [InlineData(true, "2026-06-01_10-00-00")]
+    public async Task DngPairIsKeptAndSidecarChangesInvalidateTheDeletionPreview(bool byDate, string target)
+    {
+        var mediaTime = new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+        const string sidecar = "a_2018-05-01_002.dng.XmP";
+        const string dng = "A_2018-05-01_002.DNG";
+        var fs = new MockFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"{DirectoryPath}/{sidecar}"] = new("metadata") { LastWriteTime = mediaTime.AddDays(-1) },
+            [$"{DirectoryPath}/{dng}"] = new("paired DNG") { LastWriteTime = mediaTime },
+            [$"{DirectoryPath}/loose.dng"] = new("delete after confirmation"),
+            [$"{DirectoryPath}/missing.JPG.xmp"] = new("orphaned metadata"),
+        });
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        var detail = (await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={EventPath}"))!;
+        var pair = detail.Files.Should().ContainSingle(file => file.Name == "A_2018-05-01_002").Which;
+        pair.Sidecars.Should().Equal(new XmpSidecarDto(sidecar, false, XmpReferenceKind.FileName));
+        pair.IsValid.Should().BeFalse();
+        pair.IsOrphaned.Should().BeFalse();
+        pair.Extensions.Should().Equal(".DNG");
+        pair.Properties.Should().BeEmpty();
+        pair.LastWriteTimeUtc.Should().Be(mediaTime);
+        var unassigned = detail.Files.Should().ContainSingle(file => file.Name == "missing.JPG.xmp").Which;
+        unassigned.LastWriteTimeUtc.Should().BeNull();
+        unassigned.XmpUnassignedReason.Should().Be(XmpUnassignedReason.NoMatchingMedia);
+        detail.RenameStartRange!.Max.Should().Be(999);
+
+        var preview = await ReadPreview(await Rename(client, byDate));
+        preview.FilesToDelete.Should().Equal("loose.dng");
+        fs.File.WriteAllText($"{DirectoryPath}/{sidecar}", "updated metadata");
+        var modified = Snapshot(fs);
+        var refreshed = await ReadPreview(await Rename(client, byDate, preview.ConfirmationToken));
+        refreshed.ConfirmationToken.Should().NotBe(preview.ConfirmationToken);
+        refreshed.FilesToDelete.Should().Equal("loose.dng");
+        Snapshot(fs).Should().BeEquivalentTo(modified);
+        (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
+
+        using var confirmed = await Rename(client, byDate, refreshed.ConfirmationToken);
+        confirmed.StatusCode.Should().Be(HttpStatusCode.OK);
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            [$"{target}.DNG"] = "paired DNG",
+            [$"{target}.DNG.XmP"] = "updated metadata",
+            ["missing.JPG.xmp"] = "orphaned metadata",
+        });
+        var result = (await confirmed.Content.ReadFromJsonAsync<EventDetailDto>())!;
+        var operation = result.Rename!.OperationId;
+        result.Rename.Should().Be(new RenameSummaryDto(operation, 2, 1, 0));
+        var audit = (await client.GetFromJsonAsync<AuditEntryDto[]>($"/api/audit/{operation}"))!;
+        audit.Should().HaveCount(3).And.Contain(entry => entry.Action == "rename"
+            && entry.SourcePath == $"{EventPath}/{sidecar}" && entry.DestinationPath == $"{EventPath}/{target}.DNG.XmP");
+    }
+
+    [Theory]
+    [InlineData(false, "A_2018-05-01_001.JPG.XMP")]
+    [InlineData(true, "2026-06-01_10-00-00.JPG.XMP")]
+    public async Task NewUnassignedSidecarCausesConflictBeforeConfirmedRenameOrDeletion(bool byDate, string sidecar)
+    {
+        var fs = CreateFileSystem();
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var preview = await ReadPreview(await Rename(client, byDate));
+        fs.AddFile($"{DirectoryPath}/{sidecar}", "unrelated metadata");
+        var original = Snapshot(fs);
+
+        using var conflict = await Rename(client, byDate, preview.ConfirmationToken);
+
+        conflict.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await conflict.Content.ReadFromJsonAsync<Error>())!.Message.Should().Contain(sidecar).And.Contain("zugeordnet");
+        Snapshot(fs).Should().BeEquivalentTo(original);
+        (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().BeEmpty();
     }
 
     [Theory]

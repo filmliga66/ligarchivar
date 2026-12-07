@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using FL.LigArchivar.Api.Models;
 using FL.LigArchivar.Api.Services;
+using FL.LigArchivar.Core.Data;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FL.LigArchivar.Api.Tests;
@@ -233,6 +234,41 @@ public sealed class RawConversionTests : IDisposable
         File.ReadAllText(renamedScan).Should().Be("scan image");
         File.ReadAllText(renamedCapture).Should().Be("capture image");
         File.ReadAllBytes(captureDng).Should().Equal(replacement);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenameRejectsAssociationWithDngPreservedByProvenanceBeforeAnyWrites(bool byDate)
+    {
+        var directory = CreateEvent();
+        var protectedDng = Path.Combine(directory, "capture_bearbeitet_-6dB.DNG");
+        var jpg = Path.Combine(directory, "capture_bearbeitet.jpg");
+        var xmp = Path.Combine(directory, "capture_bearbeitet.xmp");
+        var otherDng = Path.Combine(directory, "ordinary.dng");
+        var replacement = "replacement DNG\0LigArchivar:VerifiedRawReplacement:1\0"u8.ToArray();
+        File.WriteAllBytes(protectedDng, replacement);
+        File.WriteAllText(jpg, "photo");
+        File.WriteAllText(xmp, "ambiguous metadata");
+        File.WriteAllText(otherDng, "ordinary DNG");
+        var auditDirectory = Path.Combine(_root.FullName, "audit");
+        await using var factory = CreateFactory(auditDirectory: auditDirectory);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+        var url = $"/api/events/{(byDate ? "rename-by-datetime" : "rename")}?path={EventPath}";
+
+        var detail = (await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={EventPath}"))!;
+        detail.Files.Should().ContainSingle(file => file.Name == "capture_bearbeitet.xmp").Which
+            .XmpUnassignedReason.Should().Be(XmpUnassignedReason.Ambiguous);
+        using var conflict = await client.PostAsJsonAsync(url, new { startNumber = 1 });
+
+        conflict.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await conflict.Content.ReadAsStringAsync()).Should().Contain("capture_bearbeitet.xmp").And.Contain("zugeordnet");
+        Directory.GetFiles(directory).Should().BeEquivalentTo(protectedDng, jpg, xmp, otherDng);
+        File.ReadAllBytes(protectedDng).Should().Equal(replacement);
+        File.ReadAllText(jpg).Should().Be("photo");
+        File.ReadAllText(xmp).Should().Be("ambiguous metadata");
+        File.ReadAllText(otherDng).Should().Be("ordinary DNG");
+        File.Exists(Path.Combine(auditDirectory, "rename-audit.sqlite")).Should().BeFalse();
     }
 
     [Theory]
