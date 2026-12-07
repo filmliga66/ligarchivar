@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.ComponentModel;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -87,6 +88,90 @@ public sealed class ArchiveService : IDisposable
 
     public RenameOutcome RenameByDateTime(string path, string? confirmationToken, string account) =>
         Rename(path, null, null, confirmationToken, account);
+
+    public RenameOutcome RenameFolder(string path, string? newName, string account)
+    {
+        if (!ValidatePath(path))
+            return new RenameFailure(StatusCodes.Status400BadRequest, "Ungültiger Veranstaltungspfad.");
+        if (!TryAcquireWrite())
+            return new RenameFailure(StatusCodes.Status409Conflict, "Eine Archivänderung läuft bereits.");
+
+        try
+        {
+            if (GetCanonicalEvent(path) is not { Parent: ClubDirectory club } eventDir)
+                return new RenameFailure(StatusCodes.Status404NotFound, "Die Veranstaltung wurde nicht gefunden.");
+            if (newName is null || !EventDirectory.IsValidName(newName, club))
+                return new RenameFailure(StatusCodes.Status422UnprocessableEntity,
+                    "Der neue Ordnername ist ungültig. Er muss zum Verein und Jahr passen (V_JJJJ-MM-TT_Name).");
+            if (newName == eventDir.Name)
+                return new FolderRenameCompleted(path);
+            if (!OperatingSystem.IsLinux() || _fileSystem is not FileSystem)
+                return FolderRenameUnsupported();
+
+            var destinationPath = $"{path[..(path.LastIndexOf('/') + 1)]}{newName}";
+            using var parent = RawArchiveDirectory.Open(club.Directory.FullName, requestExclusive: false);
+            using var source = parent.OpenDirectory(eventDir.Name);
+            if (parent.GetTargetConflict(newName, except: eventDir.Name) is not null)
+                return FolderRenameConflict();
+            if (_rawStore.HasUnresolvedJob(path, destinationPath) || RawConversionJobs.HasStagedOriginal(source))
+                return new RenameFailure(StatusCodes.Status409Conflict,
+                    "Ein ungeklärter RAW-Auftrag oder ein gesichertes RAW-Original blockiert die Umbenennung.");
+
+            if (parent.Find(eventDir.Name) != source.Identity)
+                return new RenameFailure(StatusCodes.Status409Conflict,
+                    "Der Veranstaltungsordner hat sich während der Prüfung geändert. Bitte das Archiv neu laden.");
+            parent.RenameDirectory(eventDir.Name, newName);
+            RecordFolderRename(path, destinationPath, account);
+            return new FolderRenameCompleted(destinationPath);
+        }
+        catch (IOException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 17 }) // EEXIST
+        {
+            return FolderRenameConflict();
+        }
+        catch (IOException ex) when (ex.InnerException is Win32Exception { NativeErrorCode: 22 or 38 or 95 })
+        {
+            // EINVAL, ENOSYS, EOPNOTSUPP: the kernel or filesystem cannot rename without replacing.
+            return FolderRenameUnsupported();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return FolderRenameUnsupported();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
+        {
+            _logger.LogWarning(ex, "Could not safely rename event folder '{Path}'.", path);
+            return new RenameFailure(StatusCodes.Status422UnprocessableEntity,
+                "Der Veranstaltungsordner konnte nicht sicher geprüft oder umbenannt werden. Es wurde nichts geändert.");
+        }
+        finally
+        {
+            ReleaseWrite();
+        }
+    }
+
+    private static RenameFailure FolderRenameUnsupported() =>
+        new(StatusCodes.Status422UnprocessableEntity,
+            "Das Archiv-Dateisystem unterstützt kein sicheres Umbenennen ohne Überschreiben. Der Ordner bleibt unverändert.");
+
+    private static RenameFailure FolderRenameConflict() =>
+        new(StatusCodes.Status409Conflict, "Der Zielname ist bereits belegt. Der Ordner bleibt unverändert.");
+
+    private void RecordFolderRename(string sourcePath, string destinationPath, string account)
+    {
+        var change = new AuditEntryDto(Guid.NewGuid(), DateTimeOffset.UtcNow, account, "folder", "rename",
+            sourcePath, destinationPath);
+        try
+        {
+            _audit.CheckWritable();
+            _audit.Append(change);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex,
+                "Audit entry not saved for successful folder rename {OperationId} by {Account}: '{SourcePath}' → '{DestinationPath}'.",
+                change.OperationId, account, sourcePath, destinationPath);
+        }
+    }
 
     private RenameOutcome Rename(string path, int? startNumber, string[]? fileOrder, string? confirmationToken,
         string account)
@@ -273,13 +358,13 @@ public sealed class ArchiveService : IDisposable
     private string ToArchivePath(string path) =>
         _fileSystem.Path.GetRelativePath(_archiveRoot, path).Replace(_fileSystem.Path.DirectorySeparatorChar, '/');
 
-    internal (EventDirectory Directory, string Path)? GetRawEvent(string path)
+    internal EventDirectory? GetCanonicalEvent(string path)
     {
         if (!ValidatePath(path) || !Core.ArchiveRoot.TryCreate(_archiveRoot, _fileSystem, out var root)
             || root!.GetChild(path) is not EventDirectory directory)
             return null;
         var canonical = ToArchivePath(directory.Directory.FullName);
-        return canonical == path ? (directory, canonical) : null;
+        return canonical == path ? directory : null;
     }
 
     internal bool TryAcquireWrite() => _writeLock.Wait(0);
@@ -378,5 +463,6 @@ public sealed class ArchiveService : IDisposable
 
 public abstract record RenameOutcome;
 public sealed record RenameCompleted(EventDetailDto Event) : RenameOutcome;
+public sealed record FolderRenameCompleted(string Path) : RenameOutcome;
 public sealed record RenameNeedsConfirmation(RenamePreviewDto Preview) : RenameOutcome;
 public sealed record RenameFailure(int StatusCode, string Message, RenameSummaryDto? Rename = null) : RenameOutcome;

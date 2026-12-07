@@ -1,4 +1,4 @@
-export type AuditMode = 'sequential' | 'date' | 'raw';
+export type AuditMode = 'sequential' | 'date' | 'raw' | 'folder';
 export type AuditAction = 'rename' | 'delete' | 'raw-verified' | 'raw-samples-verified' | 'raw-created' | 'raw-retained'
   | 'raw-removal-pending' | 'raw-removed' | 'raw-skipped' | 'raw-failed' | 'raw-interrupted';
 

@@ -47,6 +47,10 @@ public class EventsController(ArchiveService archiveService, RawConversionJobs r
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RenameByDateTimeRequestDto? request) =>
         ToActionResult(archiveService.RenameByDateTime(path, request?.ConfirmationToken, User.Identity!.Name!));
 
+    [HttpPost("rename-folder")]
+    public IActionResult RenameFolder([FromQuery] string path, RenameFolderRequestDto request) =>
+        ToActionResult(archiveService.RenameFolder(path, request.NewName, User.Identity!.Name!));
+
     [HttpGet("raw/preview")]
     public async Task<IActionResult> PreviewRaw([FromQuery] string path, CancellationToken token)
     {
@@ -125,6 +129,7 @@ public class EventsController(ArchiveService archiveService, RawConversionJobs r
     private IActionResult ToActionResult(RenameOutcome outcome) => outcome switch
     {
         RenameCompleted completed => Ok(completed.Event),
+        FolderRenameCompleted completed => Ok(new { completed.Path }),
         RenameNeedsConfirmation confirmation => Accepted(confirmation.Preview),
         RenameFailure { Rename: null } failure => StatusCode(failure.StatusCode, new { failure.Message }),
         RenameFailure failure => StatusCode(failure.StatusCode, new { failure.Message, failure.Rename }),

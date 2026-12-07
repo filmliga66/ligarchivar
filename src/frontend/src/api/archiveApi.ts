@@ -147,6 +147,13 @@ export async function getEvent(path: string): Promise<EventDetailDto> {
   return apiFetch<EventDetailDto>(`/api/events?path=${encodeURIComponent(path)}`);
 }
 
+export function renameEventFolder(path: string, newName: string): Promise<{ path: string }> {
+  return apiFetch(`/api/events/rename-folder?${new URLSearchParams({ path })}`, {
+    method: 'POST',
+    body: JSON.stringify({ newName }),
+  });
+}
+
 export function getRawPreview(path: string): Promise<RawConversionPreview> {
   return apiFetch(`/api/events/raw/preview?${new URLSearchParams({ path })}`);
 }

@@ -94,6 +94,13 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     void treeQuery.refetch();
   }
 
+  function handleFolderRenamed(oldPath: string, newPath: string) {
+    // The destination may be cached from a previously renamed or removed event.
+    queryClient.removeQueries({ queryKey: ['event', newPath], exact: true, type: 'inactive' });
+    setSelectedPath(current => current === oldPath ? newPath : current);
+    void treeQuery.refetch();
+  }
+
   function handleReload() {
     void treeQuery.refetch();
     if (selectedPath) void eventQuery.refetch();
@@ -130,6 +137,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
             selectedPath={overview?.path ?? selectedPath}
             onSelectEvent={handleSelectEvent}
             onSelectOverview={handleSelectOverview}
+            onFolderRenamed={handleFolderRenamed}
             onReload={handleReload}
             isReloading={treeQuery.isFetching || eventQuery.isFetching}
           />

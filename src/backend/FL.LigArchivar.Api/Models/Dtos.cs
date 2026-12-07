@@ -45,6 +45,8 @@ public record RenameRequestDto(int StartNumber, string[]? FileOrder = null, stri
 
 public record RenameByDateTimeRequestDto(string? ConfirmationToken = null);
 
+public record RenameFolderRequestDto(string? NewName);
+
 public record RenamePreviewDto(string[] FilesToDelete, string ConfirmationToken);
 
 public record RenameSummaryDto(Guid? OperationId, int Renamed, int Deleted, int MissingAuditEntries);

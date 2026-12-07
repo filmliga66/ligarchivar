@@ -111,6 +111,23 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
         return jobs.ToArray();
     }
 
+    internal bool HasUnresolvedJob(string source, string destination)
+    {
+        using var connection = OpenRead();
+        if (connection is null)
+            return false;
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT EXISTS (
+                SELECT 1 FROM raw_jobs WHERE event_path IN ($source, $destination)
+                AND state NOT IN ('completed', 'cancelled', 'interrupted')
+            )
+            """;
+        command.Parameters.AddWithValue("$source", source);
+        command.Parameters.AddWithValue("$destination", destination);
+        return (long)command.ExecuteScalar()! != 0;
+    }
+
     public RawConversionJobDto? Get(string eventPath, string account, Guid? id = null)
     {
         using var connection = OpenRead();
