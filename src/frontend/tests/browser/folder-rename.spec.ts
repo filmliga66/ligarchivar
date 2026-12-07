@@ -8,7 +8,7 @@ const typo = 'G_2024-09-06_Bundeswerh';
 const fixedTypo = 'G_2024-09-06_Bundeswehr';
 
 async function openArchive(page: Page) {
-  const events = new Map([[invalidName, false], [typo, true], ['ÄÖÜ äöü Bundeswerh', false]]);
+  const events = new Map([[invalidName, false], [typo, true], ['ÄÖÜ äöü Bundeswerh', false], ['G_2024_09_05', false]]);
   const renames: { path: string; newName: string }[] = [];
   const details: { path: string }[] = [];
   await page.route('**/api/**', (route) => {
@@ -112,4 +112,11 @@ test('preserves another selection and allows manual correction of a formally val
   await expect(page.getByRole('heading', { name: invalidName })).toBeVisible();
   expect(renames).toEqual([{ path: `${club}/${typo}`, newName: fixedTypo }]);
   expect(details).toEqual([{ path: `${club}/${invalidName}` }]);
+});
+
+test('normalizes a recognizable date without guessing the missing title', async ({ page }) => {
+  const { renames } = await openArchive(page);
+  await page.getByRole('button', { name: 'Ordner umbenennen: G_2024_09_05' }).click();
+  await expect(page.getByRole('dialog').getByLabel('Neuer Ordnername')).toHaveValue('G_2024-09-05');
+  expect(renames).toEqual([]);
 });

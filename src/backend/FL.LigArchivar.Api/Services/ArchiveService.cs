@@ -137,7 +137,7 @@ public sealed class ArchiveService : IDisposable
         {
             return FolderRenameUnsupported();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException or JsonException)
         {
             _logger.LogWarning(ex, "Could not safely rename event folder '{Path}'.", path);
             return new RenameFailure(StatusCodes.Status422UnprocessableEntity,

@@ -103,9 +103,10 @@ public sealed class FolderRenameTests : IDisposable
     }
 
     [Theory]
-    [InlineData(OldPath)]
-    [InlineData(NewPath)]
-    public async Task BlocksUnresolvedJobsAtEitherPathAndLeavesCompletedHistoryAtItsRecordedPath(string jobPath)
+    [InlineData(OldPath, "completed")]
+    [InlineData(NewPath, "completed")]
+    [InlineData(OldPath, "interrupted")]
+    public async Task BlocksRunningJobsAtEitherPathAndLeavesResolvedHistoryAtItsRecordedPath(string jobPath, string state)
     {
         if (!OperatingSystem.IsLinux())
             return;
@@ -114,7 +115,8 @@ public sealed class FolderRenameTests : IDisposable
         using var client = await factory.CreateAuthenticatedClientAsync();
         var store = factory.Services.GetRequiredService<RawConversionStore>();
         store.Initialize();
-        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", "running", []);
+        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", "running",
+            [new("source.CR2", "source.dng", "interrupted", "retained")]);
         store.Start(job, "test-user");
 
         using var blocked = await Rename(client, OldPath, NewName);
@@ -123,11 +125,44 @@ public sealed class FolderRenameTests : IDisposable
         Directory.Exists(source).Should().BeTrue();
         Directory.Exists(Path.Combine(_root.FullName, NewPath)).Should().BeFalse();
 
-        store.Finish(job.Id, "completed", null);
+        store.Finish(job.Id, state, null);
         using var renamed = await Rename(client, OldPath, NewName);
         renamed.StatusCode.Should().Be(HttpStatusCode.OK);
         store.Get(jobPath, "test-user", job.Id)!.EventPath.Should().Be(jobPath);
         store.Get(jobPath == OldPath ? NewPath : OldPath, "test-user", job.Id).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(OldPath)]
+    [InlineData(NewPath)]
+    public async Task AnOriginalThatCouldNotBeReconciledOnRestartBlocksRenameAtEitherPath(string jobPath)
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var auditDirectory = Path.Combine(_root.FullName, "audit");
+        var job = new RawConversionJobDto(Guid.NewGuid(), jobPath, "test", "running",
+            [new("source.CR2", "source.dng", "verified", "removing")]);
+        await using (var initial = CreateFactory(auditDirectory))
+        {
+            var store = initial.Services.GetRequiredService<RawConversionStore>();
+            store.Initialize();
+            store.Start(job, "test-user");
+        }
+
+        // The archive path is missing during startup, so the persisted job ends without proving what happened to the RAW.
+        await using var restarted = CreateFactory(auditDirectory);
+        using var client = await restarted.CreateAuthenticatedClientAsync();
+        var recovered = await client.GetFromJsonAsync<RawConversionJobDto>(
+            $"/api/events/raw?path={Uri.EscapeDataString(jobPath)}&id={job.Id}");
+        recovered!.State.Should().Be("interrupted");
+        recovered.Files.Should().ContainSingle().Which.SourceStatus.Should().Be("unknown");
+        var source = CreateEvent(OldPath);
+
+        using var response = await Rename(client, OldPath, NewName);
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await response.Content.ReadFromJsonAsync<ErrorResult>())!.Message.Should().Contain("ungeklärter RAW-Auftrag");
+        Directory.Exists(source).Should().BeTrue();
+        Directory.Exists(Path.Combine(_root.FullName, NewPath)).Should().BeFalse();
     }
 
     [Fact]
@@ -168,12 +203,12 @@ public sealed class FolderRenameTests : IDisposable
 
     private string CreateEvent(string path) => Directory.CreateDirectory(Path.Combine(_root.FullName, path)).FullName;
 
-    private ArchiveApiFactory CreateFactory() => new(new FileSystem(), new Dictionary<string, string?>
+    private ArchiveApiFactory CreateFactory(string? auditDirectory = null) => new(new FileSystem(), new Dictionary<string, string?>
     {
         ["ARCHIVE_ROOT"] = _root.FullName,
         ["AUTH_USERNAME"] = "test-user",
         ["AUTH_PASSWORD"] = "test-password",
-    });
+    }, auditDirectory);
 
     private static Task<HttpResponseMessage> Rename(HttpClient client, string path, string? newName) =>
         client.PostAsJsonAsync($"/api/events/rename-folder?path={Uri.EscapeDataString(path)}",

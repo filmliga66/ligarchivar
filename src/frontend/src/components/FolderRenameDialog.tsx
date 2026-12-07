@@ -7,7 +7,8 @@ const umlauts: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae'
 
 function suggestName(name: string): string {
   return name
-    .replace(/^([A-Z])[-_.\s]([0-9]{4})[-_.\s]([0-9]{2})[-_.\s]([0-9]{2})[-_.\s]/, '$1_$2-$3-$4_')
+    .replace(/^([A-Z])[-_.\s]([0-9]{4})[-_.\s]([0-9]{2})[-_.\s]([0-9]{2})([-_.\s]|$)/,
+      (_, club, year, month, day, separator) => `${club}_${year}-${month}-${day}${separator ? '_' : ''}`)
     .replace(/\s/g, '_')
     .replace(/[äöüÄÖÜ]/g, letter => umlauts[letter]);
 }

@@ -3,6 +3,8 @@ using System.Text.Json;
 using FL.LigArchivar.Api.Models;
 using FL.LigArchivar.Core.Data;
 using Microsoft.Data.Sqlite;
+using FileState = FL.LigArchivar.Api.Models.RawConversionFileState;
+using SourceStatus = FL.LigArchivar.Api.Models.RawConversionSourceStatus;
 
 namespace FL.LigArchivar.Api.Services;
 
@@ -118,15 +120,28 @@ public sealed class RawConversionStore(RenameAuditStore audit, IConfiguration co
             return false;
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT EXISTS (
-                SELECT 1 FROM raw_jobs WHERE event_path IN ($source, $destination)
-                AND state NOT IN ('completed', 'cancelled', 'interrupted')
-            )
+            SELECT id, event_path, account, version, state, message FROM raw_jobs
+            WHERE event_path IN ($source, $destination) AND state NOT IN ('completed', 'cancelled')
             """;
         command.Parameters.AddWithValue("$source", source);
         command.Parameters.AddWithValue("$destination", destination);
-        return (long)command.ExecuteScalar()! != 0;
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            if (rows.GetString(4) != "interrupted" || ReadJob(connection, rows).Files.Any(HasUnresolvedOriginal))
+                return true;
+        }
+        return false;
     }
+
+    // Restart recovery can finish an interrupted job without establishing the original's status.
+    // An ordinary failure or skip may have never opened the file in the first place.
+    private static bool HasUnresolvedOriginal(RawConversionFileDto file) => file.SourceStatus switch
+    {
+        SourceStatus.Retained or SourceStatus.Removed => false,
+        SourceStatus.Unknown => file.State is not (FileState.Failed or FileState.Skipped),
+        _ => true,
+    };
 
     public RawConversionJobDto? Get(string eventPath, string account, Guid? id = null)
     {
