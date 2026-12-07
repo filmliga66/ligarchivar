@@ -22,8 +22,11 @@ internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
     private static readonly HashSet<string> NonMediaExtensions = new(Comparer)
     {
         "", ".", ".xmp",
-        ".wav", ".wave", ".mp3", ".mp2", ".aac", ".ac3", ".aif", ".aiff", ".flac", ".m4a",
-        ".ogg", ".oga", ".opus", ".wma", ".mid", ".midi",
+        ".wav", ".wave", ".bwf", ".w64", ".rf64", ".aif", ".aiff", ".aifc", ".au", ".snd", ".caf", ".pcm",
+        ".mp3", ".mp2", ".mpa", ".mpga", ".aac", ".adts", ".ac3", ".eac3", ".dts", ".m4a", ".m4b", ".wma",
+        ".flac", ".alac", ".ape", ".wv", ".tta", ".dsf", ".dff",
+        ".ogg", ".oga", ".opus", ".spx", ".mka", ".weba", ".ra", ".ram", ".amr", ".awb", ".gsm",
+        ".mid", ".midi", ".kar", ".s3m", ".xm",
         ".txt", ".text", ".md", ".rtf", ".log", ".srt", ".vtt",
         ".pdf", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp", ".html", ".htm",
         ".json", ".xml", ".csv", ".tsv", ".yaml", ".yml", ".ini", ".toml", ".db", ".sqlite", ".sqlite3", ".sql", ".bin",
