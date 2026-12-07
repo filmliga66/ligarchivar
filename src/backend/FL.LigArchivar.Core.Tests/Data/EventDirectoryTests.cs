@@ -45,17 +45,20 @@ public class EventDirectoryTests
     [InlineData(true)]
     public void Planning_LateDuplicateTargets_LeavesAllPathsAndContentsUnchanged(bool byDate)
     {
+        if (OperatingSystem.IsWindows())
+            return; // The mock filesystem follows the host's filename case sensitivity.
+
         var sources = new Dictionary<string, string>
         {
             ["raw.dng"] = "raw",
             ["first.jpg"] = "first",
             ["other_bearbeitet.jpg"] = "other",
-            ["Other_BEARBEITET_extra.jpg"] = "duplicate",
+            ["Other_BEARBEITET.jpg"] = "duplicate",
         };
         var (fs, eventDirectory) = CreateEvent(sources);
         var plan = () => byDate ? eventDirectory.PlanRenameByDateTime() : eventDirectory.PlanRename(10);
 
-        plan.Should().Throw<RenameException>().WithMessage("*doppelt geplant*other_bearbeitet.jpg*Other_BEARBEITET_extra.jpg*");
+        plan.Should().Throw<RenameException>().WithMessage("*doppelt geplant*other_bearbeitet.jpg*Other_BEARBEITET.jpg*");
         Snapshot(fs).Should().BeEquivalentTo(sources);
     }
 
@@ -74,17 +77,106 @@ public class EventDirectoryTests
     [Fact]
     public void PlanRename_ExactSelfTargetCannotShareItsDestination()
     {
+        if (OperatingSystem.IsWindows())
+            return;
+
         var sources = new Dictionary<string, string>
         {
             ["A_2018-05-01_010_bearbeitet.jpg"] = "already named",
-            ["A_2018-05-01_010_BEARBEITET_extra.JPG"] = "other source",
+            ["A_2018-05-01_010_BEARBEITET.jpg"] = "other source",
         };
         var (fs, eventDirectory) = CreateEvent(sources);
 
         var plan = () => eventDirectory.PlanRename(10);
 
-        plan.Should().Throw<RenameException>().WithMessage("*doppelt geplant*010_bearbeitet.jpg*010_BEARBEITET_extra.JPG*");
+        plan.Should().Throw<RenameException>().WithMessage("*doppelt geplant*010_bearbeitet.jpg*010_BEARBEITET.jpg*");
         Snapshot(fs).Should().BeEquivalentTo(sources);
+    }
+
+    [Fact]
+    public void EmbeddedPropertyKeepsASeparateGroupAndDestination()
+    {
+        var (fs, eventDirectory) = CreateEvent(new Dictionary<string, string>
+        {
+            ["other_bearbeitet.jpg"] = "edit",
+            ["Other_BEARBEITET_extra.JPG"] = "separate file",
+        });
+
+        eventDirectory.Children.Select(group => group.Name).Should().BeEquivalentTo("other", "Other_BEARBEITET_extra");
+        eventDirectory.ExecuteRename(eventDirectory.PlanRename(10, ["other", "Other_BEARBEITET_extra"]));
+
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["A_2018-05-01_010_bearbeitet.jpg"] = "edit",
+            ["A_2018-05-01_011.JPG"] = "separate file",
+        });
+    }
+
+    [Theory]
+    [InlineData(false, "A_2018-05-01_010", "A_2018-05-01_011")]
+    [InlineData(true, "A_2018-05-01_011", "A_2018-05-01_010")]
+    public void Rename_GroupsAndPreservesPropertiesInNumberedTargets(bool explicitOrder, string interview, string music)
+    {
+        var (fs, eventDirectory) = CreateEvent(new Dictionary<string, string>
+        {
+            ["Interview.WAV"] = "interview",
+            ["Interview_-6DB.WAV"] = "quiet",
+            ["interview_-12db.wav"] = "quieter",
+            ["INTERVIEW_BEARBEITET.wav"] = "edited",
+            ["Music.wav"] = "music",
+            ["music_Lied003-12DBautoBeArBeItEt.WAV"] = "music variant",
+        });
+
+        eventDirectory.Children.Should().HaveCount(2);
+        eventDirectory.Children.Should().ContainSingle(group => group.Name == "Interview").Which.Files
+            .Select(file => file.Property).Should().BeEquivalentTo("", "_-6dB", "_-12dB", "_bearbeitet");
+        eventDirectory.Children.Should().ContainSingle(group => group.Name == "Music").Which.Files
+            .Select(file => file.Property).Should().BeEquivalentTo("", "_Lied003-12dBautobearbeitet");
+
+        eventDirectory.ExecuteRename(eventDirectory.PlanRename(10, explicitOrder ? ["music", "interview"] : null));
+
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            [$"{interview}.WAV"] = "interview",
+            [$"{interview}_-6dB.WAV"] = "quiet",
+            [$"{interview}_-12dB.wav"] = "quieter",
+            [$"{interview}_bearbeitet.wav"] = "edited",
+            [$"{music}.wav"] = "music",
+            [$"{music}_Lied003-12dBautobearbeitet.WAV"] = "music variant",
+        });
+    }
+
+    [Fact]
+    public void Rename_DatePreservesPropertiesAndLeavesMatchingDateNamesUntouched()
+    {
+        var (fs, eventDirectory) = CreateEvent(new Dictionary<string, string>
+        {
+            ["Interview.wav"] = "original",
+            ["Interview_-6DB.wav"] = "quiet",
+            ["Interview_-12DB.wav"] = "quieter",
+            ["Interview_BEARBEITET.wav"] = "edited",
+            ["Interview_Dat-12DBautoBeArBeItEt.WAV"] = "chain",
+            ["2026-06-01_10-00-00_4.wav"] = "already named",
+            ["2026-06-01_10-00-00_4_Lied3-6DBBEARBEITET.WAV"] = "already named variant",
+        });
+
+        eventDirectory.Children.Should().HaveCount(2);
+        eventDirectory.Children.Should().ContainSingle(group => group.Name == "Interview").Which.Files
+            .Should().HaveCount(5);
+        eventDirectory.Children.Should().ContainSingle(group => group.Name == "2026-06-01_10-00-00_4").Which.Files
+            .Should().HaveCount(2);
+        eventDirectory.ExecuteRename(eventDirectory.PlanRenameByDateTime());
+
+        Snapshot(fs).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["2026-06-01_10-00-00.wav"] = "original",
+            ["2026-06-01_10-00-00_-6dB.wav"] = "quiet",
+            ["2026-06-01_10-00-00_-12dB.wav"] = "quieter",
+            ["2026-06-01_10-00-00_bearbeitet.wav"] = "edited",
+            ["2026-06-01_10-00-00_Dat-12dBautobearbeitet.WAV"] = "chain",
+            ["2026-06-01_10-00-00_4.wav"] = "already named",
+            ["2026-06-01_10-00-00_4_Lied3-6DBBEARBEITET.WAV"] = "already named variant",
+        });
     }
 
     [Fact]
