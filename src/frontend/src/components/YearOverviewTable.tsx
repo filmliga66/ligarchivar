@@ -8,6 +8,11 @@ interface Cell {
   duration?: boolean;
 }
 
+type SortColumn = 'club' | 'date';
+type SortDirection = 'ascending' | 'descending';
+
+const clubOrder = new Intl.Collator('de');
+
 function formatDuration(seconds: number): string {
   const hours = Math.floor(seconds / 3600).toString().padStart(2, '0');
   const minutes = Math.floor(seconds / 60 % 60).toString().padStart(2, '0');
@@ -81,12 +86,37 @@ export function YearOverviewTable({ medium, overview }: {
   overview: YearOverview<PhotoOverviewRow | VideoOverviewRow>;
 }) {
   const [copyStatus, setCopyStatus] = useState('');
-  const headers = ['Verein', 'Datum', 'Event', medium === 'Digitalfoto' ? 'Anzahl Bilder' : 'Summe Videomaterial'];
-  const rows = overview.rows.map(toCells);
+  const [sort, setSort] = useState<{ column: SortColumn; direction: SortDirection }>({
+    column: 'date',
+    direction: 'ascending',
+  });
+  const columns: { label: string; sortColumn?: SortColumn }[] = [
+    { label: 'Verein', sortColumn: 'club' },
+    { label: 'Datum', sortColumn: 'date' },
+    { label: 'Event' },
+    { label: medium === 'Digitalfoto' ? 'Anzahl Bilder' : 'Summe Videomaterial' },
+  ];
+  const direction = sort.direction === 'ascending' ? 1 : -1;
+  const rows = overview.rows.toSorted((left, right) => {
+    const dateOrder = left.date.localeCompare(right.date);
+    if (sort.column === 'date') return direction * dateOrder;
+
+    return direction * clubOrder.compare(left.club, right.club) || dateOrder;
+  }).map(row => ({
+    key: `${row.club}/${row.date}/${row.event}`,
+    cells: toCells(row),
+  }));
+
+  function changeSort(column: SortColumn) {
+    setSort(current => ({
+      column,
+      direction: current.column === column && current.direction === 'ascending' ? 'descending' : 'ascending',
+    }));
+  }
 
   async function handleCopy() {
     try {
-      await copyForExcel(headers, rows);
+      await copyForExcel(columns.map(column => column.label), rows.map(row => row.cells));
       setCopyStatus('Für Excel kopiert.');
     } catch {
       setCopyStatus('Die Übersicht konnte nicht kopiert werden.');
@@ -102,11 +132,27 @@ export function YearOverviewTable({ medium, overview }: {
       <p>Ungültige Eventordner ausgelassen: {overview.invalidEvents}</p>
       <div className={styles.tableScroll}>
         <table className={styles.table}>
-          <thead><tr>{headers.map(text => <th key={text} scope="col">{text}</th>)}</tr></thead>
+          <thead>
+            <tr>
+              {columns.map(({ label, sortColumn }) => {
+                const active = sort.column === sortColumn;
+                return (
+                  <th key={label} scope="col" aria-sort={active ? sort.direction : undefined}>
+                    {sortColumn ? (
+                      <button type="button" className={styles.sortButton} onClick={() => changeSort(sortColumn)}>
+                        {label}
+                        {active && <span aria-hidden="true">{sort.direction === 'ascending' ? '↑' : '↓'}</span>}
+                      </button>
+                    ) : label}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
           <tbody>
-            {rows.map((row, index) => (
-              <tr key={overview.rows[index].club + '/' + overview.rows[index].date + '/' + overview.rows[index].event}>
-                {row.map((cell, column) => <td key={headers[column]}>{cell.text}</td>)}
+            {rows.map(({ key, cells }) => (
+              <tr key={key}>
+                {cells.map((cell, column) => <td key={columns[column].label}>{cell.text}</td>)}
               </tr>
             ))}
           </tbody>
