@@ -5,15 +5,15 @@ using FL.LigArchivar.Core.Utilities;
 
 namespace FL.LigArchivar.Core.Data;
 
-public class DataFiles
+public partial class DataFiles
 {
     private IImmutableList<DataFile> _files;
 
     public DataFiles(DataFile dataFile, EventDirectory parent)
     {
         Name = dataFile.Name;
-        IsValid = GetIsValid(dataFile.Name, parent);
         Parent = parent;
+        IsValid = IsValidFileName(dataFile);
         _files = ImmutableList.Create(dataFile);
     }
 
@@ -21,7 +21,7 @@ public class DataFiles
 
     public bool IsIgnored => _files.All(f => f.NameWithExtension == "Thumbs.db");
 
-    public bool IsValid { get; }
+    public bool IsValid { get; private set; }
 
     public bool IsDngOnly => _files.All(f => f.Extension.Equals(".dng", StringComparison.OrdinalIgnoreCase));
 
@@ -35,7 +35,9 @@ public class DataFiles
             throw new InvalidOperationException(
                 $"Cannot add a file with name '{file.Name}' to the DataFiles with name '{Name}'.");
 
+        var isValid = IsValidFileName(file);
         _files = _files.Add(file);
+        IsValid &= isValid;
     }
 
     internal IEnumerable<RenameEntry> PlanDestinations(string? baseName) => _files.Select(file =>
@@ -52,26 +54,19 @@ public class DataFiles
         return file.LastWriteTimeUtc.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
     }
 
-    private static bool GetIsValid(string name, EventDirectory parent)
+    private bool IsValidFileName(DataFile file)
     {
-        var regex = new Regex(Patterns.DataFile);
-        var match = regex.Match(name);
+        if ((file.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+             || file.Extension.Equals(".md", StringComparison.OrdinalIgnoreCase))
+            && file.NameWithExtension == Parent.Name + file.Extension)
+            return true;
 
-        if (!match.Success || match.Groups.Count != 8)
-            return false;
-
-        var clubChar = match.Groups[1].Value;
-        if (clubChar != parent.ClubChar) return false;
-
-        var year = match.Groups[2].Value;
-        if (year != parent.Year) return false;
-
-        var month = match.Groups[3].Value;
-        if (month != parent.Month) return false;
-
-        var day = match.Groups[4].Value;
-        if (day != parent.Day) return false;
-
-        return true;
+        var match = NumberedFilePattern().Match(file.NameWithExtension);
+        return match.Success && Parent.FilePrefix.Length > 0
+            && file.NameWithExtension.StartsWith(Parent.FilePrefix, StringComparison.Ordinal)
+            && Patterns.IsValidDate(match);
     }
+
+    [GeneratedRegex(Patterns.DataFile)]
+    private static partial Regex NumberedFilePattern();
 }

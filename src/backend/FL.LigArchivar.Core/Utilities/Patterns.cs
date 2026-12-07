@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace FL.LigArchivar.Core.Utilities;
 
 public sealed class Patterns
@@ -10,7 +13,21 @@ public sealed class Patterns
     private const string EventNamePart = @"([a-zA-Z0-9\-_]{1,200})";
     private const string NumberPart = @"([0-9]{3})";
     private const string PropertyPart = @"([a-zA-Z0-9\-_]{1,200})";
+    private const string DatePrefix = $"{ClubPart}_{YearPart}-{MonthPart}-{DayPart}_";
+    private const string NumberedStem = $"{DatePrefix}{NumberPart}(_{PropertyPart})?";
+    private const string Extension = @"\.[^./\\\r\n]+";
 
-    public static readonly string EventDirectory = $"{ClubPart}_{YearPart}-{MonthPart}-{DayPart}_{EventNamePart}";
-    public static readonly string DataFile = $"{ClubPart}_{YearPart}-{MonthPart}-{DayPart}_{NumberPart}(_{PropertyPart})?";
+    public const string EventDirectory = $@"\A{DatePrefix}{EventNamePart}\z";
+    // Numbered XMP sidecars may have one extra extension, e.g. 001.JPG.xmp.
+    public const string DataFile = $@"\A{NumberedStem}{Extension}(?:\.(?i:xmp))?\z";
+
+    internal static bool IsValidDate(Match match)
+    {
+        var year = match.Groups[2].ValueSpan;
+        var month = match.Groups[3].ValueSpan;
+        var day = match.Groups[4].ValueSpan;
+        return month.SequenceEqual("00") || day.SequenceEqual("00")
+            || int.Parse(day, CultureInfo.InvariantCulture) <= DateTime.DaysInMonth(
+                int.Parse(year, CultureInfo.InvariantCulture), int.Parse(month, CultureInfo.InvariantCulture));
+    }
 }

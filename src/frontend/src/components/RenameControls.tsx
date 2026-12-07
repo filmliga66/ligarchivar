@@ -5,7 +5,7 @@ import type { EventDetailDto, RenamePreviewDto, RenameRequestDto } from '../type
 import styles from './RenameControls.module.css';
 
 interface RenameControlsProps {
-  eventPath: string;
+  event: EventDetailDto;
   /** Current display order of file names (from FileList sort state) */
   fileOrder: string[];
   onRenamed: (updated: EventDetailDto) => void;
@@ -14,11 +14,12 @@ interface RenameControlsProps {
 
 type RenameCommand = { kind: 'sequential'; request: RenameRequestDto } | { kind: 'date' };
 
-export function RenameControls({ eventPath, fileOrder, onRenamed, onReload }: RenameControlsProps) {
-  const [startNumber, setStartNumber] = useState(1);
+export function RenameControls({ event, fileOrder, onRenamed, onReload }: RenameControlsProps) {
+  const [startNumber, setStartNumber] = useState('1');
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ command: RenameCommand; preview: RenamePreviewDto } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const { path: eventPath, isValid, renameStartRange } = event;
 
   const renameMutation = useMutation({
     mutationFn: ({ command, confirmationToken }: { command: RenameCommand; confirmationToken?: string }) =>
@@ -62,9 +63,16 @@ export function RenameControls({ eventPath, fileOrder, onRenamed, onReload }: Re
   const pendingKind = isBusy ? renameMutation.variables.command.kind : null;
   const result = renameMutation.data;
   const summary = result && !('filesToDelete' in result) ? result.rename : undefined;
+  const number = Number(startNumber);
+  const hasStartRange = renameStartRange !== null && renameStartRange.max >= renameStartRange.min;
+  const numberInvalid = hasStartRange && (!Number.isInteger(number)
+    || number < renameStartRange.min || number > renameStartRange.max);
 
   return (
     <div className={styles.container}>
+      {!isValid && (
+        <p id="rename-disabled">Der Veranstaltungsordner hat einen ungültigen Namen. Dateien können hier nicht umbenannt werden.</p>
+      )}
       <div className={styles.row}>
         <div className={styles.startNumberGroup}>
           <label htmlFor="startNumber" className={styles.label}>
@@ -73,22 +81,25 @@ export function RenameControls({ eventPath, fileOrder, onRenamed, onReload }: Re
           <input
             id="startNumber"
             type="number"
-            min={1}
-            max={9999}
+            min={hasStartRange ? renameStartRange.min : undefined}
+            max={hasStartRange ? renameStartRange.max : undefined}
             className={styles.numberInput}
             value={startNumber}
-            onChange={(e) => setStartNumber(Math.max(1, parseInt(e.target.value, 10) || 1))}
-            disabled={isBusy}
+            onChange={(e) => setStartNumber(e.target.value)}
+            disabled={isBusy || !hasStartRange}
+            aria-invalid={numberInvalid}
+            aria-describedby={isValid ? 'rename-start-range' : 'rename-disabled'}
           />
         </div>
 
         <button
           className={[styles.btn, styles.btnPrimary].join(' ')}
           onClick={() => run({ kind: 'sequential', request: {
-            startNumber,
+            startNumber: number,
             fileOrder: fileOrder.length > 0 ? fileOrder : undefined,
           } })}
-          disabled={isBusy}
+          disabled={isBusy || !isValid || !hasStartRange || numberInvalid}
+          aria-describedby={isValid ? 'rename-start-range' : 'rename-disabled'}
           title="Dateien fortlaufend umnummerieren (in aktueller Sortierreihenfolge)"
         >
           {pendingKind === 'sequential' ? 'Umbenennen…' : 'Umbenennen'}
@@ -97,12 +108,21 @@ export function RenameControls({ eventPath, fileOrder, onRenamed, onReload }: Re
         <button
           className={[styles.btn, styles.btnSecondary].join(' ')}
           onClick={() => run({ kind: 'date' })}
-          disabled={isBusy}
+          disabled={isBusy || !isValid}
+          aria-describedby={isValid ? undefined : 'rename-disabled'}
           title="Dateien nach Dateidatum umbenennen"
         >
           {pendingKind === 'date' ? 'Nach Datum…' : 'Nach Datum umbenennen'}
         </button>
       </div>
+      {isValid && (
+        <p id="rename-start-range" role={numberInvalid ? 'alert' : undefined}>
+          {hasStartRange
+            ? <>{numberInvalid && 'Bitte eine ganze Startnummer im zulässigen Bereich eingeben. '}
+                Zulässige Startnummern für diese Dateiliste: {renameStartRange.min} bis {renameStartRange.max}.</>
+            : 'Für diese Dateiliste gibt es keine zulässige Startnummer. Sie umfasst zu viele Dateigruppen.'}
+        </p>
+      )}
 
       <dialog
         ref={dialogRef}

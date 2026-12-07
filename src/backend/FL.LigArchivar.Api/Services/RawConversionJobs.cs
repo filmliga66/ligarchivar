@@ -161,7 +161,7 @@ public sealed class RawConversionJobs(ArchiveService archive, RawConversionStore
         if (!OperatingSystem.IsLinux())
             throw new IOException("Die RAW-Konvertierung ist nur unter Linux verfügbar.");
         var resolved = archive.GetRawEvent(path);
-        if (resolved is null)
+        if (resolved is null || resolved.Value.Directory.FilePrefix.Length == 0)
             return null;
         var eventDirectory = resolved.Value.Directory;
         using var directory = RawArchiveDirectory.Open(eventDirectory.Directory.FullName, _exclusiveArchive);

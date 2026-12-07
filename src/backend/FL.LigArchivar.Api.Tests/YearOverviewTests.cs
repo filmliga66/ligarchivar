@@ -52,9 +52,10 @@ public sealed class YearOverviewTests : IDisposable
     }
 
     [Fact]
-    public async Task PhotosIncludeUnknownMonthsAndKeepTheArchiveDate()
+    public async Task PhotosIncludeUnknownMonthsAndDaysAndKeepTheArchiveDate()
     {
         CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-01-01_KnownDate");
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-01-00_KnownMonth", "photo.jpg");
         CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-00-15_KnownDay", "photo.jpg");
         CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-00-00_YearOnly", "photo.jpeg");
         CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-13-01_InvalidMonth", "ignored.jpg");
@@ -66,6 +67,7 @@ public sealed class YearOverviewTests : IDisposable
         result.Rows.Should().Equal(
             new PhotoOverviewRowDto("A-Albverein", "2022-00-00", "YearOnly", 1),
             new PhotoOverviewRowDto("A-Albverein", "2022-00-15", "KnownDay", 1),
+            new PhotoOverviewRowDto("A-Albverein", "2022-01-00", "KnownMonth", 1),
             new PhotoOverviewRowDto("A-Albverein", "2022-01-01", "KnownDate", 0));
     }
 

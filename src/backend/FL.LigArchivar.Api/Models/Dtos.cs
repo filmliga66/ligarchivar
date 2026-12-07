@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using FL.LigArchivar.Core.Data;
 
 namespace FL.LigArchivar.Api.Models;
 
@@ -17,6 +18,7 @@ public record EventDetailDto(
     bool IsValid,
     bool IsInPictures,
     FileGroupDto[] Files,
+    RenameStartRange? RenameStartRange,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RenameSummaryDto? Rename = null
 );
 

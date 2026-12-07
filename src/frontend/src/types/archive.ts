@@ -26,6 +26,7 @@ export interface EventDetailDto {
   isValid: boolean;
   isInPictures: boolean;
   files: FileGroupDto[];
+  renameStartRange: { min: number; max: number } | null;
   rename?: RenameSummaryDto;
 }
 

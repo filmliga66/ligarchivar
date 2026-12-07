@@ -6,8 +6,11 @@ using FL.LigArchivar.Core.Utilities;
 
 namespace FL.LigArchivar.Core.Data;
 
-public class EventDirectory : IFileSystemItem
+public partial class EventDirectory : IFileSystemItem
 {
+    private const int MinStartNumber = 1;
+    private const int MaxFileNumber = 999;
+    private const string InvalidNameRenameMessage = "Der Veranstaltungsordner hat einen ungültigen Namen. Dateien können hier nicht umbenannt werden.";
     private readonly ILogger _logger;
 
     private EventDirectory(
@@ -30,7 +33,7 @@ public class EventDirectory : IFileSystemItem
         Month = month;
         Day = day;
         EventName = eventName;
-        FilePrefix = clubChar + "_" + year + "-" + month + "-" + day + "_";
+        FilePrefix = clubChar.Length == 0 ? string.Empty : $"{clubChar}_{year}-{month}-{day}_";
         Children = ImmutableList<DataFiles>.Empty;
         _logger = logger;
     }
@@ -73,13 +76,27 @@ public class EventDirectory : IFileSystemItem
 
     public RenamePlan PlanRename(int startNumber, IReadOnlyList<string>? fileOrder = null)
     {
+        EnsureValidNameForRename();
+        if (startNumber is < MinStartNumber or > MaxFileNumber)
+            throw new RenameException($"Die Startnummer muss zwischen {MinStartNumber} und {MaxFileNumber} liegen.");
+
+        var groups = GetOrderedChildren(fileOrder).Where(group => !group.IsIgnored).ToArray();
+        var additionalNumbers = GetAdditionalNumbers(groups);
+        if ((long)startNumber + additionalNumbers > MaxFileNumber)
+        {
+            var range = GetRenameStartRange(additionalNumbers);
+            throw new RenameException(range.Max < range.Min
+                ? $"Für diese Dateiliste stehen nur {MaxFileNumber} fortlaufende Nummern zur Verfügung."
+                : $"Bei Startnummer {startNumber} würde die letzte Dateinummer {MaxFileNumber} überschreiten. "
+                    + $"Zulässige Startnummern für diese Dateiliste: {range.Min} bis {range.Max}.");
+        }
+
         var targets = new RenameTargets(Directory);
-        var groups = GetOrderedChildren(fileOrder).Where(group => !group.IsIgnored);
-        long number = startNumber;
+        var number = startNumber;
         return new RenamePlan(Directory.FullName, groups.Select(group =>
         {
-            var entries = group.PlanDestinations(group.IsDngOnly ? null : $"{FilePrefix}{number++:000}")
-                .ToImmutableArray();
+            var baseName = group.IsDngOnly ? null : FormattableString.Invariant($"{FilePrefix}{number++:000}");
+            var entries = group.PlanDestinations(baseName).ToImmutableArray();
             targets.Reserve(entries);
             return entries;
         }).ToImmutableArray());
@@ -87,6 +104,7 @@ public class EventDirectory : IFileSystemItem
 
     public RenamePlan PlanRenameByDateTime()
     {
+        EnsureValidNameForRename();
         var targets = new RenameTargets(Directory);
         var groups = Children.Where(group => !group.IsIgnored).ToArray();
         // Different extensions at the same date base name would merge groups.
@@ -141,6 +159,7 @@ public class EventDirectory : IFileSystemItem
     {
         if (plan.DirectoryPath != Directory.FullName)
             throw new ArgumentException("The rename plan belongs to a different event.", nameof(plan));
+        EnsureValidNameForRename();
         if (plan.HasDeletions && !allowDngDeletion)
             throw new RenameException("Das endgültige Löschen der DNG-Dateien muss bestätigt werden.");
 
@@ -199,6 +218,21 @@ public class EventDirectory : IFileSystemItem
         }
     }
 
+    public RenameStartRange GetRenameStartRange() =>
+        GetRenameStartRange(GetAdditionalNumbers(Children.Where(group => !group.IsIgnored)));
+
+    private static int GetAdditionalNumbers(IEnumerable<DataFiles> groups) =>
+        Math.Max(0, groups.Count(group => !group.IsDngOnly) - 1);
+
+    private static RenameStartRange GetRenameStartRange(int additionalNumbers) =>
+        new(MinStartNumber, Math.Max(0, MaxFileNumber - additionalNumbers));
+
+    private void EnsureValidNameForRename()
+    {
+        if (!IsValid)
+            throw new RenameException(InvalidNameRenameMessage);
+    }
+
     private static bool IsMatchingDateName(string name, string dateName)
     {
         if (name == dateName)
@@ -225,17 +259,7 @@ public class EventDirectory : IFileSystemItem
         out IFileSystemItem directory,
         ILogger? logger)
     {
-        directory = null!;
-
-        var name = eventDirectory.Name;
-        var expectedClubChar = parent.GetClubChar();
-        var expectedYear = parent.GetYear();
-
-        var regex = new Regex(Patterns.EventDirectory);
-        var match = regex.Match(name);
-
-        if (!match.Success || match.Groups.Count != 6)
-            return false;
+        var match = EventNamePattern().Match(eventDirectory.Name);
 
         var actualClubChar = match.Groups[1].Value;
         var actualYear = match.Groups[2].Value;
@@ -243,14 +267,19 @@ public class EventDirectory : IFileSystemItem
         var actualDay = match.Groups[4].Value;
         var actualEventName = match.Groups[5].Value;
 
-        var isValid = expectedClubChar == actualClubChar && expectedYear == actualYear;
+        var isValid = match.Success && parent.GetClubChar() == actualClubChar && parent.GetYear() == actualYear
+            && Patterns.IsValidDate(match);
 
+        // Every directory below a club is an event and remains browsable even if its name could not be parsed.
         directory = new EventDirectory(
             eventDirectory, parent, isValid,
             actualClubChar, actualYear, actualMonth, actualDay, actualEventName,
             logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
         return true;
     }
+
+    [GeneratedRegex(Patterns.EventDirectory)]
+    private static partial Regex EventNamePattern();
 
     private IEnumerable<DataFiles> GetOrderedChildren(IReadOnlyList<string>? fileOrder)
     {
@@ -276,3 +305,6 @@ public class EventDirectory : IFileSystemItem
         return ordered;
     }
 }
+
+/// <summary>Start numbers for the loaded file groups. A maximum below the minimum means no number fits.</summary>
+public sealed record RenameStartRange(int Min, int Max);
