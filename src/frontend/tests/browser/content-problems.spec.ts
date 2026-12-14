@@ -327,15 +327,17 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
     { startNumber: 1, fileOrder: ['photo', 'orphan', 'A_2018-05-01_001'] },
   ]);
 
-  // Verify loading and error states during reload never claim "Keine Probleme" and mark tree unchecked
+  // Verify loading and error states during reload never claim "Keine Probleme" (even with active filter) and mark tree unchecked
   await page.getByText('A_2018-05-02_Sauber', { exact: true }).click();
   await expect(page.getByText('2 Dateigruppen · Keine Probleme')).toBeVisible();
+  await filterBtn.click();
+  await expect(page.getByText('Keine Probleme in dieser Veranstaltung gefunden.')).toBeVisible();
 
   treeMode = 'pending';
   eventMode = 'pending';
   await page.getByRole('button', { name: 'Neu laden' }).click();
   await expect(cleanNode).toContainText('? Nicht geprüft');
-  await expect(page.getByText('Keine Probleme')).toHaveCount(0);
+  await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(page.getByText('Prüfstatus wird geladen…')).toBeVisible();
 
   treeMode = 'error';
@@ -344,6 +346,6 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   releasePendingEvent!();
   // Wait for React Query retries (2 retries) to settle into error state
   await expect(page.getByText('Prüfstatus nicht aktuell (Laden fehlgeschlagen)')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Keine Probleme')).toHaveCount(0);
+  await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(cleanNode).toContainText('? Nicht geprüft');
 });

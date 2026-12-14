@@ -28,16 +28,15 @@ function getSummary(event: EventDetailDto): EventProblemSummaryDto {
   let orphanedDngCount = 0;
   let unassignedXmpCount = 0;
   for (const file of event.files) {
+    if (isProblemFile(file)) problemEntryCount++;
     if (file.xmpUnassignedReason) {
       unassignedXmpCount++;
       if (!file.isValid) invalidNameCount++;
-      problemEntryCount++;
       continue;
     }
     totalGroups++;
     if (!file.isValid) invalidNameCount++;
     if (file.isOrphaned) orphanedDngCount++;
-    if (!file.isValid || file.isOrphaned) problemEntryCount++;
   }
   return { totalGroups, problemEntryCount, invalidNameCount, orphanedDngCount, unassignedXmpCount };
 }
@@ -155,7 +154,13 @@ export function FileList({
       {event.files.length === 0 ? (
         <p className={styles.empty}>Keine Dateien vorhanden.</p>
       ) : visibleFiles.length === 0 ? (
-        <p className={styles.empty}>Keine Probleme in dieser Veranstaltung gefunden.</p>
+        <p className={styles.empty}>
+          {isLoading
+            ? 'Prüfstatus wird aktualisiert…'
+            : hasError
+              ? 'Prüfstatus konnte nicht aktualisiert werden.'
+              : 'Keine Probleme in dieser Veranstaltung gefunden.'}
+        </p>
       ) : (
         <table className={styles.table}>
           <thead>
