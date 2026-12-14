@@ -41,11 +41,11 @@ jobs:
         if: github.event.pull_request.user.login == 'dependabot[bot]'
         id: policy
         run: |
-          if [[ "$METADATA_RESULT" == success ]] && jq -e '
+          if [ "$METADATA_RESULT" = success ] && printf '%s\n' "$UPDATED_DEPENDENCIES" | jq -e '
             type == "array" and length > 0 and all(.[];
               .updateType == "version-update:semver-minor" or
               .updateType == "version-update:semver-patch")
-          ' <<< "$UPDATED_DEPENDENCIES"; then
+          '; then
             echo "auto-merge=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -69,11 +69,11 @@ jobs:
           )"
           reviews="$(gh api graphql --paginate --slurp \
             -F owner="$owner" -F repo="$repo" -F number="$PR_NUMBER" -f query="$query")"
-          if ! jq -e --arg head "$PR_HEAD" '
+          if ! printf '%s\n' "$reviews" | jq -e --arg head "$PR_HEAD" '
             any(.[].data.repository.pullRequest;
               .headRefOid == $head and any(.latestOpinionatedReviews.nodes[];
                 .state == "APPROVED" and .commit.oid == $head and .author.__typename == "User"))
-          ' <<< "$reviews"; then
+          '; then
             echo "::error::This Dependabot update requires approval of the current commit from a reviewer with write access."
             exit 1
           fi
