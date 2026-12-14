@@ -4,12 +4,12 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Core -->
-    <PackageVersion Include="System.IO.Abstractions" Version="23.1.0" />
+    <PackageVersion Include="System.IO.Abstractions" Version="23.1.1" />
     <!-- API -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <!-- Tests -->
     <PackageVersion Include="FluentAssertions" Version="8.11.0" />
-    <PackageVersion Include="System.IO.Abstractions.TestingHelpers" Version="23.1.0" />
+    <PackageVersion Include="System.IO.Abstractions.TestingHelpers" Version="23.1.1" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
