@@ -510,7 +510,8 @@ public class EventDirectoryTests
     [InlineData("12")]
     public void TryCreate_AcceptsArchiveMonthsInEventAndFileNames(string month)
     {
-        var prefix = $"A_2018-{month}-01_";
+        var day = month == "00" ? "00" : "01";
+        var prefix = $"A_2018-{month}-{day}_";
         var eventPath = $"Digitalfoto/2018/A-Albverein/{prefix}Event";
         var fs = new MockFileSystem(new Dictionary<string, MockFileData>
         {
@@ -536,7 +537,7 @@ public class EventDirectoryTests
     [InlineData("2020", "A_2020-04-31_Event", false)]
     [InlineData("2020", "A_2020-02-29_Event-Name_2", true)]
     [InlineData("2018", "A_2018-02-29_Event", false)]
-    [InlineData("2020", "A_2020-00-31_Event", true)]
+    [InlineData("2020", "A_2020-00-31_Event", false)]
     [InlineData("2020", "A_2020-02-00_Event", true)]
     [InlineData("2020", "A_2020-00-00_Event", true)]
     [InlineData("2020", "M_2020-02-29_Event", false)]
@@ -556,6 +557,7 @@ public class EventDirectoryTests
     [InlineData("2020", "02-29", true)]
     [InlineData("2018", "02-29", false)]
     [InlineData("2020", "00-00", true)]
+    [InlineData("2020", "00-15", false)]
     [InlineData("2020", "02-00", true)]
     public void LoadFiles_ChecksTheCalendarDateEvenWhenItMatchesTheEvent(string year, string date, bool isValid)
     {

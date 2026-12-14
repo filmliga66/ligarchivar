@@ -36,6 +36,25 @@ public class YearDirectoryTests
         }
     }
 
+    [Theory]
+    [InlineData("1700", true)]
+    [InlineData("3000", true)]
+    [InlineData("02019", false)]
+    [InlineData("+2019", false)]
+    [InlineData(" 2019", false)]
+    [InlineData("1699", false)]
+    [InlineData("3001", false)]
+    public void TryCreate_RequiresFourDigitYearInRange(string yearName, bool expected)
+    {
+        var fs = new MockFileSystem();
+        var path = $"/archive/Digitalfoto/{yearName}";
+        fs.AddDirectory(path);
+
+        var actual = YearDirectory.TryCreate(fs.DirectoryInfo.New(path), null, out _);
+
+        actual.Should().Be(expected);
+    }
+
     private sealed class ListingDirectory(MockFileSystem fileSystem, string path,
         Func<IEnumerable<IDirectoryInfo>> entries) : MockDirectoryInfo(fileSystem, path)
     {

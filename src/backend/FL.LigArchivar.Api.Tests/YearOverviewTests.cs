@@ -63,10 +63,9 @@ public sealed class YearOverviewTests : IDisposable
         using var client = await factory.CreateAuthenticatedClientAsync();
 
         var result = await client.GetFromJsonAsync<YearOverviewDto<PhotoOverviewRowDto>>(PhotoUrl);
-        result!.InvalidEvents.Should().Be(1);
+        result!.InvalidEvents.Should().Be(2);
         result.Rows.Should().Equal(
             new PhotoOverviewRowDto("A-Albverein", "2022-00-00", "YearOnly", 1),
-            new PhotoOverviewRowDto("A-Albverein", "2022-00-15", "KnownDay", 1),
             new PhotoOverviewRowDto("A-Albverein", "2022-01-00", "KnownMonth", 1),
             new PhotoOverviewRowDto("A-Albverein", "2022-01-01", "KnownDate", 0));
     }

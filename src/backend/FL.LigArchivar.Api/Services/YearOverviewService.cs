@@ -12,8 +12,8 @@ public sealed class YearOverviewService(IFileSystem fileSystem, IConfiguration c
     private readonly string _archiveRoot = configuration["ARCHIVE_ROOT"] ?? "/archive";
 
     public static bool IsYearName(string? year) =>
-        year is not null && !year.Contains('\0')
-        && int.TryParse(year, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
+        year is { Length: 4 } && !year.Contains('\0')
+        && int.TryParse(year, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
         && number is >= 1700 and <= 3000;
 
     public YearOverviewDto<PhotoOverviewRowDto>? GetPhotos(string year, CancellationToken cancellationToken)

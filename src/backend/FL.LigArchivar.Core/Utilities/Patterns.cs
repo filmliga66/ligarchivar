@@ -29,7 +29,9 @@ public sealed class Patterns
         var year = match.Groups[2].ValueSpan;
         var month = match.Groups[3].ValueSpan;
         var day = match.Groups[4].ValueSpan;
-        return month.SequenceEqual("00") || day.SequenceEqual("00")
+        if (month.SequenceEqual("00"))
+            return day.SequenceEqual("00");
+        return day.SequenceEqual("00")
             || int.Parse(day, CultureInfo.InvariantCulture) <= DateTime.DaysInMonth(
                 int.Parse(year, CultureInfo.InvariantCulture), int.Parse(month, CultureInfo.InvariantCulture));
     }
