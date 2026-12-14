@@ -6,13 +6,15 @@ namespace FL.LigArchivar.Core.Data;
 
 public class AssetDirectory : FileSystemItemBase
 {
+    private const string FolderStructureFolderName = "Ordnerstruktur";
+
     private static readonly ImmutableList<string> AllowedNames = ImmutableList.Create(
         "Digitalfoto",
         "Ton",
         "Video");
 
     private AssetDirectory(IDirectoryInfo assetDirectory, IFileSystemItem? parent)
-        : base(assetDirectory, assetDirectory.Name, parent, true, YearDirectory.TryCreate)
+        : base(assetDirectory, assetDirectory.Name, parent, true, TryCreateChild)
     {
         IsPicturesDirectory = assetDirectory.Name == "Digitalfoto";
     }
@@ -33,5 +35,20 @@ public class AssetDirectory : FileSystemItemBase
 
         directory = new AssetDirectory(assetDirectory, parent);
         return true;
+    }
+
+    private static bool TryCreateChild(IDirectoryInfo directory, IFileSystemItem? parent, out IFileSystemItem fileSystemItem)
+    {
+        if (YearDirectory.TryCreate(directory, parent, out fileSystemItem))
+            return true;
+
+        if (directory.Name == FolderStructureFolderName)
+        {
+            fileSystemItem = new IgnoredFileSystemItem(directory, parent);
+            return true;
+        }
+
+        fileSystemItem = null!;
+        return false;
     }
 }

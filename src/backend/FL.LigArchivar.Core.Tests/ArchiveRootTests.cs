@@ -64,16 +64,18 @@ public class ArchiveRootTests
             .Which.Should().BeOfType<IgnoredFileSystemItem>();
     }
 
-    [Fact]
-    public void TryCreate_MarksOrdnerstrukturInsideAssetAsInvalid()
+    [Theory]
+    [InlineData("Digitalfoto")]
+    [InlineData("Video")]
+    public void TryCreate_IgnoresOrdnerstrukturInsideAsset(string assetName)
     {
         var fs = new MockFileSystem();
-        fs.AddDirectory("/archiv/Digitalfoto/Ordnerstruktur");
+        fs.AddDirectory($"/archiv/{assetName}/Ordnerstruktur");
 
         ArchiveRoot.TryCreate("/archiv", fs, out var archivar).Should().BeTrue();
         var asset = archivar!.Children.Should().ContainSingle()
             .Which.Should().BeOfType<AssetDirectory>().Subject;
         asset.Children.Should().ContainSingle()
-            .Which.Should().BeOfType<InvalidFileSystemItem>();
+            .Which.Should().BeOfType<IgnoredFileSystemItem>();
     }
 }
