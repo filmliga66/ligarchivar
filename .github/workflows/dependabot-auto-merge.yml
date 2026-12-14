@@ -1,7 +1,7 @@
-name: Dependabot auto-merge
+name: Dependabot approval policy
 
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - main
     types:
@@ -9,36 +9,95 @@ on:
       - synchronize
       - reopened
       - ready_for_review
+      - edited
+  pull_request_review:
+    types:
+      - submitted
+      - dismissed
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dependabot-policy-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
 
 jobs:
-  auto-merge:
-    if: github.actor == 'dependabot[bot]' && !github.event.pull_request.draft
+  approval:
+    name: Dependabot approval
+    if: github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-latest
+    outputs:
+      auto-merge: ${{ steps.policy.outputs.auto-merge }}
     steps:
       - name: Fetch Dependabot metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
         id: meta
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
+        continue-on-error: true
 
-      - name: Check update safety
-        id: safety
+      - name: Apply approval policy to dependency updates
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        id: policy
         run: |
-          if jq -e 'all(.[]; .updateType == "version-update:semver-minor" or .updateType == "version-update:semver-patch")' <<< "$UPDATED_DEPENDENCIES"; then
-            echo "safe=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "safe=false" >> "$GITHUB_OUTPUT"
+          if [ "$METADATA_RESULT" = success ] && printf '%s\n' "$UPDATED_DEPENDENCIES" | jq -e '
+            type == "array" and length > 0 and all(.[];
+              .updateType == "version-update:semver-minor" or
+              .updateType == "version-update:semver-patch")
+          '; then
+            echo "auto-merge=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Only a current review from someone with write access counts.
+          owner="${GITHUB_REPOSITORY%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          query="$(cat <<'GRAPHQL'
+          query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+            repository(owner: $owner, name: $repo) {
+              pullRequest(number: $number) {
+                headRefOid
+                latestOpinionatedReviews(first: 100, after: $endCursor, writersOnly: true) {
+                  nodes { state commit { oid } author { __typename } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }
+          }
+          GRAPHQL
+          )"
+          reviews="$(gh api graphql --paginate --slurp \
+            -F owner="$owner" -F repo="$repo" -F number="$PR_NUMBER" -f query="$query")"
+          if ! printf '%s\n' "$reviews" | jq -e --arg head "$PR_HEAD" '
+            any(.[].data.repository.pullRequest;
+              .headRefOid == $head and any(.latestOpinionatedReviews.nodes[];
+                .state == "APPROVED" and .commit.oid == $head and .author.__typename == "User"))
+          '; then
+            echo "::error::This Dependabot update requires approval of the current commit from a reviewer with write access."
+            exit 1
           fi
         env:
+          GH_TOKEN: ${{ github.token }}
+          METADATA_RESULT: ${{ steps.meta.outcome }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           UPDATED_DEPENDENCIES: ${{ steps.meta.outputs.updated-dependencies-json }}
 
+  auto-merge:
+    if: >-
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      needs.approval.outputs.auto-merge == 'true'
+    needs: approval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
       - name: Enable auto-merge for safe dependency updates
-        if: steps.safety.outputs.safe == 'true'
-        run: gh pr merge --auto --squash "$PR_URL"
+        run: gh pr merge --auto --squash --match-head-commit "$PR_HEAD" "$PR_URL"
         env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
