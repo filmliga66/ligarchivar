@@ -28,6 +28,10 @@ export function RenameControls({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const { path: eventPath, isValid, renameStartRange } = event;
 
+  if (isFilterActive && confirmation !== null) {
+    setConfirmation(null);
+  }
+
   const renameMutation = useMutation({
     mutationFn: ({ command, confirmationToken }: { command: RenameCommand; confirmationToken?: string }) =>
       command.kind === 'date'
@@ -56,11 +60,12 @@ export function RenameControls({
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (confirmation && dialog && !dialog.open) dialog.showModal();
-    if (!confirmation && dialog?.open) dialog.close();
-  }, [confirmation]);
+    if (confirmation && !isFilterActive && dialog && !dialog.open) dialog.showModal();
+    if ((!confirmation || isFilterActive) && dialog?.open) dialog.close();
+  }, [confirmation, isFilterActive]);
 
   function run(command: RenameCommand, confirmationToken?: string) {
+    if (isFilterActive) return;
     setConfirmation(null);
     setError(null);
     renameMutation.mutate({ command, confirmationToken });
@@ -161,6 +166,7 @@ export function RenameControls({
               </button>
               <button
                 className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={isFilterActive || isBusy}
                 onClick={() => run(confirmation.command, confirmation.preview.confirmationToken)}
               >
                 DNG-Dateien endgültig löschen

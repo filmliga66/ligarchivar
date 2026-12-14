@@ -333,19 +333,67 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   await filterBtn.click();
   await expect(page.getByText('Keine Probleme in dieser Veranstaltung gefunden.')).toBeVisible();
 
-  treeMode = 'pending';
+  // Tree settles ok while event request stays pending -> tree must still show ? Nicht geprüft
+  treeMode = 'ok';
   eventMode = 'pending';
   await page.getByRole('button', { name: 'Neu laden' }).click();
   await expect(cleanNode).toContainText('? Nicht geprüft');
   await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(page.getByText('Prüfstatus wird geladen…')).toBeVisible();
 
-  treeMode = 'error';
   eventMode = 'error';
-  releasePendingTree!();
   releasePendingEvent!();
   // Wait for React Query retries (2 retries) to settle into error state
   await expect(page.getByText('Prüfstatus nicht aktuell (Laden fehlgeschlagen)')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(cleanNode).toContainText('? Nicht geprüft');
+
+  // Also test tree request failing independently while event succeeds
+  treeMode = 'pending';
+  eventMode = 'ok';
+  await page.getByRole('button', { name: 'Neu laden' }).click();
+  await expect(cleanNode).toContainText('? Nicht geprüft');
+  treeMode = 'error';
+  releasePendingTree!();
+  await expect(page.getByText('Baum-Fehler')).toBeVisible({ timeout: 15_000 });
+  await expect(cleanNode).toContainText('? Nicht geprüft');
+});
+
+test('enabling the filter while a rename deletion preview is in flight cancels confirmation', async ({ page }) => {
+  const renameRequests: unknown[] = [];
+  let releasePreview: (() => void) | null = null;
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname === '/api/archive/tree') return route.fulfill({ json: tree });
+    if (url.pathname === '/api/events') return route.fulfill({ json: problemEvent });
+    if (url.pathname === '/api/events/rename') {
+      renameRequests.push(request.postDataJSON());
+      await new Promise<void>((resolve) => {
+        releasePreview = resolve;
+      });
+      return route.fulfill({
+        status: 202,
+        json: { filesToDelete: ['orphan.dng'], confirmationToken: 'preview-token' },
+      });
+    }
+    return route.abort();
+  });
+
+  await page.goto('/');
+  await page.getByText('Digitalfoto', { exact: true }).click();
+  await page.getByText('2018', { exact: true }).click();
+  await page.getByText('A-Albverein', { exact: true }).click();
+  await page.getByText('A_2018-05-01_Probleme', { exact: true }).click();
+
+  await page.getByRole('button', { name: 'Umbenennen', exact: true }).click();
+  await expect.poll(() => renameRequests.length).toBe(1);
+  await page.getByRole('button', { name: 'Nur Probleme', exact: true }).click();
+  releasePreview!();
+
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Umbenennen', exact: true })).toBeDisabled();
+  expect(renameRequests).toHaveLength(1);
 });

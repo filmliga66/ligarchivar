@@ -141,8 +141,8 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
             onFolderRenamed={handleFolderRenamed}
             onReload={handleReload}
             isReloading={treeQuery.isFetching || eventQuery.isFetching}
-            isTreeReloading={treeQuery.isFetching}
-            hasTreeReloadError={treeQuery.isError}
+            isTreeReloading={treeQuery.isFetching || eventQuery.isFetching}
+            hasTreeReloadError={treeQuery.isError || eventQuery.isError}
           />
         )}
       </>
