@@ -44,7 +44,7 @@ public sealed class FolderRenameTests : IDisposable
         using var oldEvent = await client.GetAsync($"/api/events?path={Uri.EscapeDataString(OldPath)}");
         oldEvent.StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await GetClubTree(client)).Should().ContainSingle().Which.Should().Be(new TreeNodeDto(
-            NewName, NewPath, true, "event", null));
+            NewName, NewPath, true, "event", null, "checked", 2, 0));
         var detail = (await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={NewPath}"))!;
         detail.Name.Should().Be(NewName);
         detail.Files.Should().Contain(file => file.Name == Path.GetFileNameWithoutExtension(fileName) && !file.IsValid);

@@ -49,6 +49,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [overview, setOverview] = useState<(OverviewSelection & { request: number }) | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>('name');
+  const [onlyProblems, setOnlyProblems] = useState(false);
   const [fileOrder, setFileOrder] = useState<string[]>([]);
   const queryClient = useQueryClient();
 
@@ -140,6 +141,8 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
             onFolderRenamed={handleFolderRenamed}
             onReload={handleReload}
             isReloading={treeQuery.isFetching || eventQuery.isFetching}
+            isTreeReloading={treeQuery.isFetching}
+            hasTreeReloadError={treeQuery.isError}
           />
         )}
       </>
@@ -159,6 +162,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
               fileOrder={fileOrder}
               onRenamed={handleRenamed}
               onReload={handleReload}
+              isFilterActive={onlyProblems}
             />
           </div>
           {eventDetail.filePrefix && <RawConversionPanel key={eventDetail.path} eventPath={eventDetail.path} />}
@@ -168,6 +172,10 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
               sortMode={sortMode}
               onSortChange={setSortMode}
               onOrderChange={handleOrderChange}
+              onlyProblems={onlyProblems}
+              onOnlyProblemsChange={setOnlyProblems}
+              isLoading={eventQuery.isFetching}
+              hasError={Boolean(eventErrorMsg)}
             />
           </div>
         </div>

@@ -62,10 +62,31 @@
   border-color: var(--color-accent-hover);
 }
 
+.summary {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.summaryOk {
+  color: var(--color-success);
+}
+
+.summaryProblem {
+  color: var(--color-warning);
+  font-weight: 500;
+}
+
 .empty {
   color: var(--color-text-muted);
   font-size: 0.875rem;
   margin: 0;
+}
+
+.reasonList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
 }
 
 .table {

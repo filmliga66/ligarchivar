@@ -10,11 +10,18 @@ interface RenameControlsProps {
   fileOrder: string[];
   onRenamed: (updated: EventDetailDto) => void;
   onReload: () => void;
+  isFilterActive?: boolean;
 }
 
 type RenameCommand = { kind: 'sequential'; request: RenameRequestDto } | { kind: 'date' };
 
-export function RenameControls({ event, fileOrder, onRenamed, onReload }: RenameControlsProps) {
+export function RenameControls({
+  event,
+  fileOrder,
+  onRenamed,
+  onReload,
+  isFilterActive = false,
+}: RenameControlsProps) {
   const [startNumber, setStartNumber] = useState('1');
   const [error, setError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ command: RenameCommand; preview: RenamePreviewDto } | null>(null);
@@ -67,11 +74,21 @@ export function RenameControls({ event, fileOrder, onRenamed, onReload }: Rename
   const hasStartRange = renameStartRange !== null && renameStartRange.max >= renameStartRange.min;
   const numberInvalid = hasStartRange && (!Number.isInteger(number)
     || number < renameStartRange.min || number > renameStartRange.max);
+  const describedBy = !isValid
+    ? 'rename-disabled'
+    : isFilterActive
+      ? 'rename-filter-disabled'
+      : 'rename-start-range';
 
   return (
     <div className={styles.container}>
       {!isValid && (
         <p id="rename-disabled">Der Veranstaltungsordner hat einen ungültigen Namen. Dateien können hier nicht umbenannt werden.</p>
+      )}
+      {isFilterActive && (
+        <p id="rename-filter-disabled" className={styles.filterNotice} role="status">
+          Der Filter „Nur Probleme“ ist aktiv. Umbenennen ist nur bei vollständiger Dateiliste möglich.
+        </p>
       )}
       <div className={styles.row}>
         <div className={styles.startNumberGroup}>
@@ -88,7 +105,7 @@ export function RenameControls({ event, fileOrder, onRenamed, onReload }: Rename
             onChange={(e) => setStartNumber(e.target.value)}
             disabled={isBusy || !hasStartRange}
             aria-invalid={numberInvalid}
-            aria-describedby={isValid ? 'rename-start-range' : 'rename-disabled'}
+            aria-describedby={describedBy}
           />
         </div>
 
@@ -98,8 +115,8 @@ export function RenameControls({ event, fileOrder, onRenamed, onReload }: Rename
             startNumber: number,
             fileOrder: fileOrder.length > 0 ? fileOrder : undefined,
           } })}
-          disabled={isBusy || !isValid || !hasStartRange || numberInvalid}
-          aria-describedby={isValid ? 'rename-start-range' : 'rename-disabled'}
+          disabled={isBusy || !isValid || isFilterActive || !hasStartRange || numberInvalid}
+          aria-describedby={describedBy}
           title="Dateien fortlaufend umnummerieren (in aktueller Sortierreihenfolge)"
         >
           {pendingKind === 'sequential' ? 'Umbenennen…' : 'Umbenennen'}
@@ -108,8 +125,8 @@ export function RenameControls({ event, fileOrder, onRenamed, onReload }: Rename
         <button
           className={[styles.btn, styles.btnSecondary].join(' ')}
           onClick={() => run({ kind: 'date' })}
-          disabled={isBusy || !isValid}
-          aria-describedby={isValid ? undefined : 'rename-disabled'}
+          disabled={isBusy || !isValid || isFilterActive}
+          aria-describedby={!isValid ? 'rename-disabled' : isFilterActive ? 'rename-filter-disabled' : undefined}
           title="Dateien nach Dateidatum umbenennen"
         >
           {pendingKind === 'date' ? 'Nach Datum…' : 'Nach Datum umbenennen'}

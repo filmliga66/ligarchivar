@@ -248,7 +248,7 @@ public class RenameConfirmationTests
         var original = Snapshot(fs, path);
 
         var events = await client.GetFromJsonAsync<TreeNodeDto[]>($"/api/archive/tree?path={clubPath}");
-        events.Should().ContainSingle().Which.Should().Be(new TreeNodeDto(name, path, false, "event", null));
+        events.Should().ContainSingle().Which.Should().Be(new TreeNodeDto(name, path, false, "event", null, "checked", 2, 0));
         var detail = await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={Uri.EscapeDataString(path)}");
         detail!.IsValid.Should().BeFalse();
         detail.RenameStartRange.Should().BeNull();

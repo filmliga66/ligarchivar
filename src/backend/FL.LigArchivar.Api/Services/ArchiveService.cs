@@ -386,7 +386,7 @@ public sealed class ArchiveService : IDisposable
 
     // ── Mapping ───────────────────────────────────────────────────────────────
 
-    private static TreeNodeDto MapToTreeNode(IFileSystemItem item, string? parentPath)
+    private TreeNodeDto MapToTreeNode(IFileSystemItem item, string? parentPath)
     {
         var nodePath = string.IsNullOrEmpty(parentPath)
             ? item.Name
@@ -403,11 +403,62 @@ public sealed class ArchiveService : IDisposable
             _ => "unknown"
         };
 
-        TreeNodeDto[]? children = null;
-        if (item is IFileSystemItemWithChildren container && item is not EventDirectory)
-            children = container.Children.Select(c => MapToTreeNode(c, nodePath)).ToArray();
+        if (item is EventDirectory eventDir)
+        {
+            try
+            {
+                eventDir.LoadChildren();
+                var summary = eventDir.GetContentSummary();
+                return new TreeNodeDto(
+                    item.Name,
+                    nodePath,
+                    item.IsValid,
+                    nodeType,
+                    null,
+                    "checked",
+                    summary.ProblemEntryCount,
+                    0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not inspect content of event '{Path}'.", nodePath);
+                return new TreeNodeDto(
+                    item.Name,
+                    nodePath,
+                    item.IsValid,
+                    nodeType,
+                    null,
+                    "unchecked",
+                    0,
+                    1);
+            }
+        }
 
-        return new TreeNodeDto(item.Name, nodePath, item.IsValid, nodeType, children);
+        TreeNodeDto[]? children = null;
+        var contentProblemCount = 0;
+        var uncheckedEventCount = 0;
+        if (item is IFileSystemItemWithChildren container)
+        {
+            children = container.Children.Select(c => MapToTreeNode(c, nodePath)).ToArray();
+            foreach (var child in children)
+            {
+                contentProblemCount += child.NodeType == "event"
+                    ? (child.ContentProblemCount > 0 ? 1 : 0)
+                    : child.ContentProblemCount;
+                uncheckedEventCount += child.UncheckedEventCount;
+            }
+        }
+
+        var contentCheckStatus = uncheckedEventCount > 0 ? "unchecked" : "checked";
+        return new TreeNodeDto(
+            item.Name,
+            nodePath,
+            item.IsValid,
+            nodeType,
+            children,
+            contentCheckStatus,
+            contentProblemCount,
+            uncheckedEventCount);
     }
 
     private static EventDetailDto MapToEventDetail(EventDirectory eventDir, string path)
@@ -422,13 +473,22 @@ public sealed class ArchiveService : IDisposable
                 f.IsDngDeletionCandidate,
                 f.Files[0].LastWriteTimeUtc,
                 f.Sidecars.Select(sidecar =>
-                    new XmpSidecarDto(sidecar.File.NameWithExtension, sidecar.IsValid, sidecar.ReferenceKind)).ToArray()
+                    new XmpSidecarDto(sidecar.File.NameWithExtension, sidecar.IsValid, sidecar.ReferenceKind)).ToArray(),
+                ProblemReasons: [.. f.ProblemReasons]
             ))
             .Concat(eventDir.UnassignedSidecars.Select(sidecar => new FileGroupDto(
-                sidecar.File.NameWithExtension, [sidecar.File.Extension], [], sidecar.IsValid, false,
-                null, [], sidecar.Reason)))
+                sidecar.File.NameWithExtension,
+                [sidecar.File.Extension],
+                [],
+                sidecar.IsValid,
+                false,
+                null,
+                [],
+                sidecar.Reason,
+                [.. sidecar.ProblemReasons])))
             .ToArray();
 
+        var summary = eventDir.GetContentSummary();
         return new EventDetailDto(
             eventDir.Name,
             path,
@@ -436,7 +496,13 @@ public sealed class ArchiveService : IDisposable
             eventDir.IsValid,
             eventDir.IsInPictures(),
             files,
-            eventDir.IsValid ? eventDir.GetRenameStartRange() : null);
+            eventDir.IsValid ? eventDir.GetRenameStartRange() : null,
+            ProblemSummary: new EventProblemSummaryDto(
+                summary.TotalGroups,
+                summary.ProblemEntryCount,
+                summary.InvalidNameCount,
+                summary.OrphanedDngCount,
+                summary.UnassignedXmpCount));
     }
 
     // ── Path validation ───────────────────────────────────────────────────────

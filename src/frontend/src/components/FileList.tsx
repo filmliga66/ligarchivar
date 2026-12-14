@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { EventDetailDto, FileGroupDto } from '../types/archive';
+import type { EventDetailDto, EventProblemSummaryDto, FileGroupDto } from '../types/archive';
 import styles from './FileList.module.css';
 
 export type SortMode = 'name' | 'date';
@@ -10,9 +10,67 @@ interface FileListProps {
   onSortChange: (mode: SortMode) => void;
   /** Ordered list of file names after sorting — communicated back to parent for rename */
   onOrderChange: (order: string[]) => void;
+  onlyProblems: boolean;
+  onOnlyProblemsChange: (onlyProblems: boolean) => void;
+  isLoading?: boolean;
+  hasError?: boolean;
 }
 
-export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileListProps) {
+function isProblemFile(file: FileGroupDto): boolean {
+  return !file.isValid || file.isOrphaned || file.xmpUnassignedReason !== null || (file.problemReasons?.length ?? 0) > 0;
+}
+
+function getSummary(event: EventDetailDto): EventProblemSummaryDto {
+  if (event.problemSummary) return event.problemSummary;
+  let totalGroups = 0;
+  let problemEntryCount = 0;
+  let invalidNameCount = 0;
+  let orphanedDngCount = 0;
+  let unassignedXmpCount = 0;
+  for (const file of event.files) {
+    if (file.xmpUnassignedReason) {
+      unassignedXmpCount++;
+      if (!file.isValid) invalidNameCount++;
+      problemEntryCount++;
+      continue;
+    }
+    totalGroups++;
+    if (!file.isValid) invalidNameCount++;
+    if (file.isOrphaned) orphanedDngCount++;
+    if (!file.isValid || file.isOrphaned) problemEntryCount++;
+  }
+  return { totalGroups, problemEntryCount, invalidNameCount, orphanedDngCount, unassignedXmpCount };
+}
+
+function formatSummary(summary: EventProblemSummaryDto, isLoading: boolean, hasError: boolean): string {
+  const groupLabel = `${summary.totalGroups} ${summary.totalGroups === 1 ? 'Dateigruppe' : 'Dateigruppen'}`;
+  if (isLoading) return `${groupLabel} · Prüfstatus wird geladen…`;
+  if (hasError) return `${groupLabel} · Prüfstatus nicht aktuell (Laden fehlgeschlagen)`;
+  if (summary.problemEntryCount === 0) return `${groupLabel} · Keine Probleme`;
+
+  const parts = [groupLabel];
+  if (summary.invalidNameCount > 0) {
+    parts.push(`${summary.invalidNameCount} mit ungültigem Namen`);
+  }
+  if (summary.orphanedDngCount > 0) {
+    parts.push(`${summary.orphanedDngCount} ${summary.orphanedDngCount === 1 ? 'verwaiste DNG' : 'verwaiste DNGs'}`);
+  }
+  if (summary.unassignedXmpCount > 0) {
+    parts.push(`${summary.unassignedXmpCount} nicht zugeordnete XMP`);
+  }
+  return parts.join(' · ');
+}
+
+export function FileList({
+  event,
+  sortMode,
+  onSortChange,
+  onOrderChange,
+  onlyProblems,
+  onOnlyProblemsChange,
+  isLoading = false,
+  hasError = false,
+}: FileListProps) {
   const sortedFiles = useMemo(() => {
     const sorted = [...event.files].sort((a, b) => {
       if (sortMode === 'date') {
@@ -24,12 +82,27 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
       }
       return a.name.localeCompare(b.name);
     });
-    // Notify parent of current order
+    // Notify parent of current unfiltered order
     onOrderChange(sorted.filter((f) => !f.xmpUnassignedReason).map((f) => f.name));
     return sorted;
   // onOrderChange is stable (passed from parent) — only re-run when files or sortMode changes
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [event.files, sortMode]);
+
+  const visibleFiles = useMemo(
+    () => (onlyProblems ? sortedFiles.filter(isProblemFile) : sortedFiles),
+    [sortedFiles, onlyProblems],
+  );
+
+  const summary = useMemo(() => getSummary(event), [event]);
+  const summaryText = formatSummary(summary, isLoading, hasError);
+  const summaryClass = [
+    styles.summary,
+    !isLoading && !hasError && summary.problemEntryCount === 0 ? styles.summaryOk : '',
+    !isLoading && !hasError && summary.problemEntryCount > 0 ? styles.summaryProblem : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   function formatDate(isoString: string) {
     const d = new Date(isoString);
@@ -48,6 +121,15 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
       <div className={styles.header}>
         <h2 className={styles.eventName}>{event.name}</h2>
         <div className={styles.sortControls}>
+          <button
+            type="button"
+            className={[styles.sortBtn, onlyProblems ? styles.sortActive : ''].filter(Boolean).join(' ')}
+            aria-pressed={onlyProblems}
+            onClick={() => onOnlyProblemsChange(!onlyProblems)}
+            title="Nur Einträge mit Problemen anzeigen"
+          >
+            Nur Probleme
+          </button>
           <span className={styles.sortLabel}>Sortierung:</span>
           <button
             className={[styles.sortBtn, sortMode === 'name' ? styles.sortActive : ''].join(' ')}
@@ -66,8 +148,14 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
         </div>
       </div>
 
+      <p className={summaryClass} role="status">
+        {summaryText}
+      </p>
+
       {event.files.length === 0 ? (
         <p className={styles.empty}>Keine Dateien vorhanden.</p>
+      ) : visibleFiles.length === 0 ? (
+        <p className={styles.empty}>Keine Probleme in dieser Veranstaltung gefunden.</p>
       ) : (
         <table className={styles.table}>
           <thead>
@@ -80,7 +168,7 @@ export function FileList({ event, sortMode, onSortChange, onOrderChange }: FileL
             </tr>
           </thead>
           <tbody>
-            {sortedFiles.map((file) => (
+            {visibleFiles.map((file) => (
               <FileRow key={`${file.xmpUnassignedReason ?? 'group'}:${file.name}`} file={file} formatDate={formatDate} />
             ))}
           </tbody>
@@ -97,6 +185,8 @@ interface FileRowProps {
 
 function FileRow({ file, formatDate }: FileRowProps) {
   const reason = file.xmpUnassignedReason;
+  const reasons = file.problemReasons;
+  const hasExplicitReasons = reasons !== undefined && reasons.length > 0;
   const rowClass = [
     styles.tr,
     !file.isValid ? styles.invalidRow : '',
@@ -139,23 +229,41 @@ function FileRow({ file, formatDate }: FileRowProps) {
       </td>
       <td className={styles.td}>{file.lastWriteTimeUtc ? formatDate(file.lastWriteTimeUtc) : '—'}</td>
       <td className={styles.td}>
-        {reason && (
-          <span className={styles.statusOrphaned}>
-            Nicht zugeordnet: {reason === 'Ambiguous' ? 'Mehrdeutiger Treffer' : 'Kein passendes Medium'}
-          </span>
-        )}
-        {file.isOrphaned && (
-          <span className={styles.statusOrphaned} title="Enthält nur DNG-Dateien; Löschen beim Umbenennen nur nach Bestätigung">
-            nur DNG
-          </span>
-        )}
-        {!file.isValid && !file.isOrphaned && !reason && (
-          <span className={styles.statusInvalid} title="Ungültiger Dateiname">
-            ungültig
-          </span>
-        )}
-        {file.isValid && !file.isOrphaned && !reason && (
-          <span className={styles.statusOk}>ok</span>
+        {hasExplicitReasons ? (
+          <div className={styles.reasonList}>
+            {reasons.map((problem) => {
+              const isWarning = problem.startsWith('Verwaiste DNG') || problem.startsWith('Nicht zugeordnet');
+              return (
+                <span
+                  key={problem}
+                  className={isWarning ? styles.statusOrphaned : styles.statusInvalid}
+                >
+                  {problem}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <>
+            {reason && (
+              <span className={styles.statusOrphaned}>
+                Nicht zugeordnet: {reason === 'Ambiguous' ? 'Mehrdeutiger Treffer' : 'Kein passendes Medium'}
+              </span>
+            )}
+            {file.isOrphaned && (
+              <span className={styles.statusOrphaned} title="Enthält nur DNG-Dateien; Löschen beim Umbenennen nur nach Bestätigung">
+                nur DNG
+              </span>
+            )}
+            {!file.isValid && !file.isOrphaned && !reason && (
+              <span className={styles.statusInvalid} title="Ungültiger Dateiname">
+                ungültig
+              </span>
+            )}
+            {file.isValid && !file.isOrphaned && !reason && (
+              <span className={styles.statusOk}>ok</span>
+            )}
+          </>
         )}
       </td>
     </tr>

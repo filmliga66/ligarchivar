@@ -8,12 +8,15 @@ namespace FL.LigArchivar.Core.Data;
 public partial class DataFiles
 {
     private IImmutableList<DataFile> _files;
+    private readonly List<(DataFile File, ImmutableArray<string> Reasons)> _fileErrors = [];
 
     public DataFiles(DataFile dataFile, EventDirectory parent)
     {
         Name = dataFile.Name;
         Parent = parent;
-        IsValid = IsValidFileName(dataFile, parent);
+        IsValid = IsValidFileName(dataFile, parent, out var reasons);
+        if (!reasons.IsEmpty)
+            _fileErrors.Add((dataFile, reasons));
         _files = ImmutableList.Create(dataFile);
     }
 
@@ -32,13 +35,64 @@ public partial class DataFiles
     public IImmutableList<DataFile> Files => _files;
     public IImmutableList<XmpSidecar> Sidecars { get; private set; } = ImmutableList<XmpSidecar>.Empty;
 
+    public ImmutableArray<string> ProblemReasons
+    {
+        get
+        {
+            if (IsValid && !IsDngDeletionCandidate)
+                return [];
+
+            var builder = ImmutableArray.CreateBuilder<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var multipleFiles = _files.Count > 1;
+            var allFilesShareSameErrors = _fileErrors.Count == _files.Count && _files.Count > 1
+                && _fileErrors.All(entry => entry.Reasons.SequenceEqual(_fileErrors[0].Reasons));
+
+            foreach (var (file, reasons) in _fileErrors)
+            {
+                foreach (var reason in reasons)
+                {
+                    var message = multipleFiles && !allFilesShareSameErrors
+                        ? $"{reason} ({file.NameWithExtension})"
+                        : reason;
+                    if (seen.Add(message))
+                        builder.Add(message);
+                }
+            }
+
+            foreach (var sidecar in Sidecars)
+            {
+                if (sidecar.IsValid)
+                    continue;
+
+                var detail = sidecar.InvalidReasons.IsEmpty
+                    ? "Ungültiger Dateiname"
+                    : string.Join(", ", sidecar.InvalidReasons);
+                var message = $"Zugeordnete XMP-Datei mit ungültigem Namen: {sidecar.File.NameWithExtension} ({detail})";
+                if (seen.Add(message))
+                    builder.Add(message);
+            }
+
+            if (IsDngDeletionCandidate)
+            {
+                const string orphanedReason = "Verwaiste DNG-Datei";
+                if (seen.Add(orphanedReason))
+                    builder.Add(orphanedReason);
+            }
+
+            return builder.ToImmutable();
+        }
+    }
+
     public void AddFile(DataFile file)
     {
         if (!StringComparer.OrdinalIgnoreCase.Equals(file.Name, Name))
             throw new InvalidOperationException(
                 $"Cannot add a file with name '{file.Name}' to the DataFiles with name '{Name}'.");
 
-        var isValid = IsValidFileName(file, Parent);
+        var isValid = IsValidFileName(file, Parent, out var reasons);
+        if (!reasons.IsEmpty)
+            _fileErrors.Add((file, reasons));
         _files = _files.Add(file);
         IsValid &= isValid;
     }
@@ -94,19 +148,50 @@ public partial class DataFiles
         return file.LastWriteTimeUtc.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
     }
 
-    internal static bool IsValidFileName(DataFile file, EventDirectory parent)
+    public static bool IsValidFileName(DataFile file, EventDirectory parent) =>
+        IsValidFileName(file, parent, out _);
+
+    public static bool IsValidFileName(DataFile file, EventDirectory parent, out ImmutableArray<string> reasons)
     {
         if ((file.Extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
              || file.Extension.Equals(".md", StringComparison.OrdinalIgnoreCase))
             && file.NameWithExtension == parent.Name + file.Extension)
+        {
+            reasons = [];
             return true;
+        }
 
         var match = NumberedFilePattern().Match(file.NameWithExtension);
-        return match.Success && parent.FilePrefix.Length > 0
-            && file.NameWithExtension.StartsWith(parent.FilePrefix, StringComparison.Ordinal)
-            && Patterns.IsValidDate(match);
+        if (!match.Success)
+        {
+            var looseMatch = LooseDateFilePattern().Match(file.NameWithExtension);
+            if (looseMatch.Success)
+            {
+                var looseErrors = ImmutableArray.CreateBuilder<string>();
+                if (parent.FilePrefix.Length == 0 || !file.NameWithExtension.StartsWith(parent.FilePrefix, StringComparison.Ordinal))
+                    looseErrors.Add("Verein/Datum passt nicht zum Eventordner");
+                looseErrors.Add("Ungültiges Kalenderdatum");
+                reasons = looseErrors.ToImmutable();
+                return false;
+            }
+
+            reasons = ["Ungültiges Namensschema"];
+            return false;
+        }
+
+        var errors = ImmutableArray.CreateBuilder<string>();
+        if (parent.FilePrefix.Length == 0 || !file.NameWithExtension.StartsWith(parent.FilePrefix, StringComparison.Ordinal))
+            errors.Add("Verein/Datum passt nicht zum Eventordner");
+        if (!Patterns.IsValidDate(match))
+            errors.Add("Ungültiges Kalenderdatum");
+
+        reasons = errors.ToImmutable();
+        return reasons.IsEmpty;
     }
 
     [GeneratedRegex(Patterns.DataFile)]
     private static partial Regex NumberedFilePattern();
+
+    [GeneratedRegex(Patterns.DataFileLooseDate)]
+    private static partial Regex LooseDateFilePattern();
 }
