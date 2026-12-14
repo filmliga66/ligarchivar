@@ -49,6 +49,7 @@
 .nodeLabel {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: center;
   gap: 0.25rem;
@@ -57,9 +58,6 @@
   padding-right: 0.5rem;
   border-radius: 3px;
   font-size: 0.875rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--color-text);
   user-select: none;
 }
@@ -91,6 +89,8 @@
 }
 
 .nodeName {
+  min-width: min(5rem, 100%);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -105,6 +105,7 @@
   padding: 0 0.25rem;
   line-height: 1.4;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .badge {

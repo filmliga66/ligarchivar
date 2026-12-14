@@ -147,7 +147,7 @@ export function FileList({
         </div>
       </div>
 
-      <p className={summaryClass} role="status">
+      <p className={summaryClass}>
         {summaryText}
       </p>
 

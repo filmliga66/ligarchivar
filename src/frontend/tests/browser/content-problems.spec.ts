@@ -254,34 +254,37 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
 
   await page.goto('/');
 
+  const nodeRow = (name: string) =>
+    page.getByRole('treeitem').filter({ has: page.getByText(name, { exact: true }) }).last().locator(':scope > div');
+
   // Asset level: ! Ordner, ⚠ 2 Ordner, ? Nicht geprüft
-  const assetRow = page.getByRole('treeitem').filter({ hasText: /^Digitalfoto/ });
+  const assetRow = nodeRow('Digitalfoto');
   await expect(assetRow).toContainText('! Ordner');
   await expect(assetRow).toContainText('⚠ 2 Ordner');
   await expect(assetRow).toContainText('? Nicht geprüft');
 
   await page.getByText('Digitalfoto', { exact: true }).click();
   await page.getByText('2018', { exact: true }).click();
-  const albvereinItem = page.getByRole('treeitem').filter({ hasText: /^A-Albverein/ });
+  const albvereinItem = nodeRow('A-Albverein');
   await expect(albvereinItem).toContainText('! Ordner');
   await expect(albvereinItem).toContainText('⚠ 1 Ordner');
   await expect(albvereinItem).toContainText('? Nicht geprüft');
 
   await page.getByText('A-Albverein', { exact: true }).click();
-  const problemNode = page.getByRole('treeitem').filter({ hasText: /^A_2018-05-01_Probleme/ });
+  const problemNode = nodeRow('A_2018-05-01_Probleme');
   await expect(problemNode).toContainText('⚠ 3 Inhalt');
   await expect(problemNode).not.toContainText('! Ordner');
   await expect(problemNode).not.toContainText('? Nicht geprüft');
 
-  const cleanNode = page.getByRole('treeitem').filter({ hasText: /^A_2018-05-02_Sauber/ });
+  const cleanNode = nodeRow('A_2018-05-02_Sauber');
   await expect(cleanNode).not.toContainText('⚠');
   await expect(cleanNode).not.toContainText('? Nicht geprüft');
 
-  const invalidFolderNode = page.getByRole('treeitem').filter({ hasText: /^Ordner ohne Datum/ });
+  const invalidFolderNode = nodeRow('Ordner ohne Datum');
   await expect(invalidFolderNode).toContainText('! Ordner');
   await expect(invalidFolderNode).not.toContainText('⚠');
 
-  const uncheckedNode = page.getByRole('treeitem').filter({ hasText: /^A_2018-05-03_Unlesbar/ });
+  const uncheckedNode = nodeRow('A_2018-05-03_Unlesbar');
   await expect(uncheckedNode).toContainText('? Nicht geprüft');
   await expect(uncheckedNode).not.toContainText('⚠');
 
