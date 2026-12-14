@@ -8,7 +8,18 @@ public record TreeNodeDto(
     string Path,
     bool IsValid,
     string NodeType,
-    TreeNodeDto[]? Children
+    TreeNodeDto[]? Children,
+    string ContentCheckStatus = "checked",
+    int ContentProblemCount = 0,
+    int UncheckedEventCount = 0
+);
+
+public record EventProblemSummaryDto(
+    int TotalGroups,
+    int ProblemEntryCount,
+    int InvalidNameCount,
+    int OrphanedDngCount,
+    int UnassignedXmpCount
 );
 
 public record EventDetailDto(
@@ -19,7 +30,8 @@ public record EventDetailDto(
     bool IsInPictures,
     FileGroupDto[] Files,
     RenameStartRange? RenameStartRange,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RenameSummaryDto? Rename = null
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RenameSummaryDto? Rename = null,
+    EventProblemSummaryDto? ProblemSummary = null
 );
 
 public record FileGroupDto(
@@ -31,7 +43,8 @@ public record FileGroupDto(
     DateTime? LastWriteTimeUtc,
     XmpSidecarDto[] Sidecars,
     [property: JsonConverter(typeof(JsonStringEnumConverter<XmpUnassignedReason>))]
-    XmpUnassignedReason? XmpUnassignedReason = null
+    XmpUnassignedReason? XmpUnassignedReason = null,
+    string[]? ProblemReasons = null
 );
 
 public record XmpSidecarDto(

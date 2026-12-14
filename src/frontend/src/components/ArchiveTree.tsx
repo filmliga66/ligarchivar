@@ -12,6 +12,8 @@ interface ArchiveTreeProps {
   onFolderRenamed: (oldPath: string, newPath: string) => void;
   onReload?: () => void;
   isReloading?: boolean;
+  isTreeReloading?: boolean;
+  hasTreeReloadError?: boolean;
 }
 
 const compareNames = new Intl.Collator('de', { numeric: true }).compare;
@@ -34,7 +36,8 @@ function collectBranchPaths(nodes: TreeNodeDto[]): string[] {
 }
 
 export function ArchiveTree({
-  nodes, selectedPath, onSelectEvent, onSelectOverview, onFolderRenamed, onReload, isReloading,
+  nodes, selectedPath, onSelectEvent, onSelectOverview, onFolderRenamed, onReload,
+  isReloading, isTreeReloading, hasTreeReloadError,
 }: ArchiveTreeProps) {
   const [expandedPaths, setExpandedPaths] = useState<ReadonlySet<string>>(new Set());
   const [renameTarget, setRenameTarget] = useState<TreeNodeDto | null>(null);
@@ -96,6 +99,8 @@ export function ArchiveTree({
             onRename={setRenameTarget}
             expandedPaths={expandedPaths}
             onToggle={handleToggle}
+            isTreeReloading={isTreeReloading}
+            hasTreeReloadError={hasTreeReloadError}
             depth={0}
           />
         ))}
@@ -120,16 +125,35 @@ interface TreeNodeProps {
   onRename: (node: TreeNodeDto) => void;
   expandedPaths: ReadonlySet<string>;
   onToggle: (path: string) => void;
+  isTreeReloading?: boolean;
+  hasTreeReloadError?: boolean;
   depth: number;
 }
 
 function TreeNode({
-  node, selectedPath, onSelectEvent, onSelectOverview, onRename, expandedPaths, onToggle, depth,
+  node, selectedPath, onSelectEvent, onSelectOverview, onRename, expandedPaths, onToggle,
+  isTreeReloading, hasTreeReloadError, depth,
 }: TreeNodeProps) {
   const expanded = expandedPaths.has(node.path);
   const hasChildren = node.children && node.children.length > 0;
   const isSelected = node.path === selectedPath;
   const isEvent = node.nodeType === 'event';
+  const isContentCheckable = node.nodeType !== 'ignored' && node.nodeType !== 'invalid';
+  const isReloadStale = Boolean(isTreeReloading || hasTreeReloadError);
+  const uncheckedCount = node.uncheckedEventCount ?? 0;
+  const contentProblemCount = node.contentProblemCount ?? 0;
+  const showUnchecked = isContentCheckable
+    && (isReloadStale || node.contentCheckStatus === 'unchecked' || uncheckedCount > 0);
+  const showContentProblems = isContentCheckable && !isReloadStale && contentProblemCount > 0;
+  const uncheckedTitle = hasTreeReloadError
+    ? 'Archivbaum konnte nicht neu geladen werden'
+    : isTreeReloading
+      ? 'Archivbaum wird neu geladen'
+      : isEvent
+        ? 'Inhalt dieses Ordners konnte nicht geprüft werden'
+        : uncheckedCount > 0
+          ? `${uncheckedCount} Veranstaltungsordner konnten nicht geprüft werden`
+          : 'Inhalt konnte nicht vollständig geprüft werden';
   const asset = node.path.split('/')[0];
   const overview = node.nodeType === 'year' && (asset === 'Digitalfoto' || asset === 'Video')
     ? { path: node.path, year: node.name, medium: asset } as const
@@ -190,7 +214,22 @@ function TreeNode({
           {!hasChildren && <span className={styles.togglePlaceholder} aria-hidden />}
           <span className={styles.nodeName}>{node.name}</span>
           {!node.isValid && node.nodeType !== 'ignored' && (
-            <span className={styles.badge} title="Ungültig">!</span>
+            <span className={styles.badge} title="Ungültig: Ordnername">! Ordner</span>
+          )}
+          {showContentProblems && (
+            <span
+              className={styles.badgeWarning}
+              title={isEvent
+                ? `${contentProblemCount} Inhaltsproblem${contentProblemCount === 1 ? '' : 'e'} in diesem Veranstaltungsordner`
+                : `${contentProblemCount} Veranstaltungsordner mit Inhaltsproblemen`}
+            >
+              ⚠ {contentProblemCount} {isEvent ? 'Inhalt' : 'Ordner'}
+            </span>
+          )}
+          {showUnchecked && (
+            <span className={styles.badgeUnchecked} title={uncheckedTitle}>
+              ? Nicht geprüft
+            </span>
           )}
         </span>
         {overview && (
@@ -228,6 +267,8 @@ function TreeNode({
               onRename={onRename}
               expandedPaths={expandedPaths}
               onToggle={onToggle}
+              isTreeReloading={isTreeReloading}
+              hasTreeReloadError={hasTreeReloadError}
               depth={depth + 1}
             />
           ))}

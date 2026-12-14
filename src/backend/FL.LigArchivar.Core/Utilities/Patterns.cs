@@ -14,12 +14,15 @@ public sealed class Patterns
     private const string NumberPart = @"([0-9]{3})";
     private const string PropertyPart = @"([a-zA-Z0-9\-_]{1,200})";
     private const string DatePrefix = $"{ClubPart}_{YearPart}-{MonthPart}-{DayPart}_";
+    private const string LooseDatePrefix = $"{ClubPart}_{YearPart}-([0-9]{{2}})-([0-9]{{2}})_";
     private const string NumberedStem = $"{DatePrefix}{NumberPart}(_{PropertyPart})?";
+    private const string LooseDateNumberedStem = $"{LooseDatePrefix}{NumberPart}(_{PropertyPart})?";
     private const string Extension = @"\.[^./\\\r\n]+";
 
     public const string EventDirectory = $@"\A{DatePrefix}{EventNamePart}\z";
     // Numbered XMP sidecars may have one extra extension, e.g. 001.JPG.xmp.
     public const string DataFile = $@"\A{NumberedStem}{Extension}(?:\.(?i:xmp))?\z";
+    internal const string DataFileLooseDate = $@"\A{LooseDateNumberedStem}{Extension}(?:\.(?i:xmp))?\z";
 
     internal static bool IsValidDate(Match match)
     {

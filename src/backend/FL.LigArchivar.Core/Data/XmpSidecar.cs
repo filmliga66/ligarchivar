@@ -7,9 +7,36 @@ public enum XmpReferenceKind { FileName, GroupName, VariantStem }
 public enum XmpUnassignedReason { NoMatchingMedia, Ambiguous }
 
 public sealed record XmpSidecar(
-    DataFile File, bool IsValid, XmpReferenceKind ReferenceKind, ImmutableArray<DataFile> TargetFiles);
+    DataFile File,
+    bool IsValid,
+    XmpReferenceKind ReferenceKind,
+    ImmutableArray<DataFile> TargetFiles,
+    ImmutableArray<string> InvalidReasons = default)
+{
+    public ImmutableArray<string> InvalidReasons { get; init; } = InvalidReasons.IsDefault ? [] : InvalidReasons;
+}
 
-public sealed record UnassignedXmpSidecar(DataFile File, bool IsValid, XmpUnassignedReason Reason);
+public sealed record UnassignedXmpSidecar(
+    DataFile File,
+    bool IsValid,
+    XmpUnassignedReason Reason,
+    ImmutableArray<string> InvalidReasons = default)
+{
+    public ImmutableArray<string> InvalidReasons { get; init; } = InvalidReasons.IsDefault ? [] : InvalidReasons;
+
+    public ImmutableArray<string> ProblemReasons
+    {
+        get
+        {
+            var reasonText = Reason switch
+            {
+                XmpUnassignedReason.Ambiguous => "Nicht zugeordnet: Mehrdeutiger Treffer",
+                _ => "Nicht zugeordnet: Kein passendes Medium",
+            };
+            return InvalidReasons.IsEmpty ? [reasonText] : [reasonText, .. InvalidReasons];
+        }
+    }
+}
 
 internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
 {
@@ -52,7 +79,7 @@ internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
     private static bool IsShortNameTarget(DataFile file) => OtherMediaExtensions.Contains(file.Extension)
         || RawConversionPlan.IsRawCandidate(file.Extension) || VideoFileFormats.IsVideo(file.Extension);
 
-    internal XmpUnassignedReason? Attach(DataFile sidecar, bool isValid)
+    internal XmpUnassignedReason? Attach(DataFile sidecar, bool isValid, ImmutableArray<string> invalidReasons)
     {
         var reference = sidecar.Stem;
         if (reference.Length == 0)
@@ -67,7 +94,7 @@ internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
                 return XmpUnassignedReason.Ambiguous;
 
             var (group, file) = matches[0];
-            group.AddSidecar(new(sidecar, isValid, XmpReferenceKind.FileName, [file]));
+            group.AddSidecar(new(sidecar, isValid, XmpReferenceKind.FileName, [file], invalidReasons));
             return null;
         }
 
@@ -77,7 +104,7 @@ internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
             if (variants.Any(candidate => candidate.Group != namedGroup.Group))
                 return XmpUnassignedReason.Ambiguous;
 
-            namedGroup.Group.AddSidecar(new(sidecar, isValid, XmpReferenceKind.GroupName, namedGroup.Files));
+            namedGroup.Group.AddSidecar(new(sidecar, isValid, XmpReferenceKind.GroupName, namedGroup.Files, invalidReasons));
             return null;
         }
 
@@ -88,7 +115,7 @@ internal sealed class XmpAssociation(IEnumerable<DataFiles> groups)
             return XmpUnassignedReason.Ambiguous;
 
         variantGroups[0].AddSidecar(new(sidecar, isValid, XmpReferenceKind.VariantStem,
-            variants.Select(candidate => candidate.File).ToImmutableArray()));
+            variants.Select(candidate => candidate.File).ToImmutableArray(), invalidReasons));
         return null;
     }
 }

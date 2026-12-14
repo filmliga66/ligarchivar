@@ -88,9 +88,9 @@ public partial class EventDirectory : IFileSystemItem
             var associations = new XmpAssociation(children);
             foreach (var sidecar in sidecars)
             {
-                var isValid = DataFiles.IsValidFileName(sidecar, this);
-                if (associations.Attach(sidecar, isValid) is { } reason)
-                    unassigned.Add(new(sidecar, isValid, reason));
+                var isValid = DataFiles.IsValidFileName(sidecar, this, out var invalidReasons);
+                if (associations.Attach(sidecar, isValid, invalidReasons) is { } reason)
+                    unassigned.Add(new(sidecar, isValid, reason, invalidReasons));
             }
         }
 
@@ -295,6 +295,45 @@ public partial class EventDirectory : IFileSystemItem
         }
     }
 
+    public EventContentSummary GetContentSummary()
+    {
+        var totalGroups = 0;
+        var problemEntryCount = 0;
+        var invalidNameCount = 0;
+        var orphanedDngCount = 0;
+
+        foreach (var group in Children)
+        {
+            if (group.IsIgnored)
+                continue;
+
+            totalGroups++;
+            var hasInvalidName = !group.IsValid;
+            var isOrphanedDng = group.IsDngDeletionCandidate;
+            if (hasInvalidName)
+                invalidNameCount++;
+            if (isOrphanedDng)
+                orphanedDngCount++;
+            if (hasInvalidName || isOrphanedDng)
+                problemEntryCount++;
+        }
+
+        var unassignedXmpCount = UnassignedSidecars.Count;
+        foreach (var sidecar in UnassignedSidecars)
+        {
+            if (!sidecar.IsValid)
+                invalidNameCount++;
+            problemEntryCount++;
+        }
+
+        return new EventContentSummary(
+            totalGroups,
+            problemEntryCount,
+            invalidNameCount,
+            orphanedDngCount,
+            unassignedXmpCount);
+    }
+
     public RenameStartRange GetRenameStartRange() =>
         GetRenameStartRange(GetAdditionalNumbers(Children.Where(group => !group.IsIgnored)));
 
@@ -391,3 +430,13 @@ public partial class EventDirectory : IFileSystemItem
 
 /// <summary>Start numbers for the loaded file groups. A maximum below the minimum means no number fits.</summary>
 public sealed record RenameStartRange(int Min, int Max);
+
+public sealed record EventContentSummary(
+    int TotalGroups,
+    int ProblemEntryCount,
+    int InvalidNameCount,
+    int OrphanedDngCount,
+    int UnassignedXmpCount)
+{
+    public bool HasProblems => ProblemEntryCount > 0;
+}
