@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Abstractions;
 
 namespace FL.LigArchivar.Core.Data;
@@ -20,7 +21,8 @@ public class YearDirectory : FileSystemItemBase
         directory = null!;
         var name = yearDirectory.Name;
 
-        if (!int.TryParse(name, out var year))
+        if (name.Length != 4
+            || !int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var year))
             return false;
 
         if (year < 1700 || year > 3000)
