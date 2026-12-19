@@ -16,37 +16,40 @@ public sealed class FolderRenameTests : IDisposable
     private const string NewPath = $"{Club}/{NewName}";
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ligarchivar-folder-rename-");
 
-    [Fact]
-    public async Task RenamesInvalidFolderAndRefreshesItsStatusWithoutChangingFiles()
+    [Theory]
+    [InlineData(NewName)]
+    [InlineData("G_2024-09-05_1.Mai_Wanderung")]
+    public async Task RenamesInvalidFolderAndRefreshesItsStatusWithoutChangingFiles(string newName)
     {
         if (!OperatingSystem.IsLinux())
             return;
+        var newPath = $"{Club}/{newName}";
         var source = CreateEvent(OldPath);
         const string fileName = "G_2024-09-06_001.JPG";
         File.WriteAllText(Path.Combine(source, fileName), "picture");
         File.WriteAllText(Path.Combine(source, "notes.txt"), "notes");
         await using var factory = CreateFactory();
         using var anonymous = factory.CreateClient();
-        using var unauthorized = await Rename(anonymous, OldPath, NewName);
+        using var unauthorized = await Rename(anonymous, OldPath, newName);
         unauthorized.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         using var client = await factory.CreateAuthenticatedClientAsync();
         (await GetClubTree(client)).Should().ContainSingle().Which.IsValid.Should().BeFalse();
 
-        using var response = await Rename(client, OldPath, NewName);
+        using var response = await Rename(client, OldPath, newName);
 
         response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
-        (await response.Content.ReadFromJsonAsync<FolderResult>())!.Path.Should().Be(NewPath);
+        (await response.Content.ReadFromJsonAsync<FolderResult>())!.Path.Should().Be(newPath);
         Directory.Exists(source).Should().BeFalse();
-        var destination = Path.Combine(_root.FullName, NewPath);
+        var destination = Path.Combine(_root.FullName, newPath);
         Directory.GetFiles(destination).Select(Path.GetFileName).Should().BeEquivalentTo(fileName, "notes.txt");
         File.ReadAllText(Path.Combine(destination, fileName)).Should().Be("picture");
         File.ReadAllText(Path.Combine(destination, "notes.txt")).Should().Be("notes");
         using var oldEvent = await client.GetAsync($"/api/events?path={Uri.EscapeDataString(OldPath)}");
         oldEvent.StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await GetClubTree(client)).Should().ContainSingle().Which.Should().Be(new TreeNodeDto(
-            NewName, NewPath, true, "event", null, "checked", 2, 0));
-        var detail = (await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={NewPath}"))!;
-        detail.Name.Should().Be(NewName);
+            newName, newPath, true, "event", null, "checked", 2, 0));
+        var detail = (await client.GetFromJsonAsync<EventDetailDto>($"/api/events?path={newPath}"))!;
+        detail.Name.Should().Be(newName);
         detail.Files.Should().Contain(file => file.Name == Path.GetFileNameWithoutExtension(fileName) && !file.IsValid);
 
         var operation = (await client.GetFromJsonAsync<AuditPageDto>("/api/audit"))!.Operations.Should().ContainSingle().Which;
@@ -55,7 +58,7 @@ public sealed class FolderRenameTests : IDisposable
             .Should().ContainSingle().Which;
         entry.Account.Should().Be("test-user");
         entry.SourcePath.Should().Be(OldPath);
-        entry.DestinationPath.Should().Be(NewPath);
+        entry.DestinationPath.Should().Be(newPath);
     }
 
     [Theory]
