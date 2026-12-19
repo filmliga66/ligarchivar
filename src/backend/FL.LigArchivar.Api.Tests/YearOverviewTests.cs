@@ -31,17 +31,18 @@ public sealed class YearOverviewTests : IDisposable
         CreateEvent("Digitalfoto/2022/A-Albverein/M_2022-01-01_WrongClub", "ignored.jpg");
         CreateEvent("Digitalfoto/2022/A-Albverein/A_2021-01-01_WrongYear", "ignored.jpg");
         CreateEvent("Digitalfoto/2022/A-Albverein/WithoutPrefix", "ignored.jpg");
-        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-02-01_Partial.invalid", "ignored.jpg");
+        CreateEvent("Digitalfoto/2022/A-Albverein/A_2022-05-01_1.Mai_Wanderung", "hike.jpg");
         CreateEvent("Digitalfoto/2023/A-Albverein/A_2023-01-01_OtherYear", "ignored.jpg");
         await using var factory = CreateFactory();
         using var client = await factory.CreateAuthenticatedClientAsync();
 
         var result = await client.GetFromJsonAsync<YearOverviewDto<PhotoOverviewRowDto>>(PhotoUrl);
-        result!.InvalidEvents.Should().Be(5);
+        result!.InvalidEvents.Should().Be(4);
         result.Rows.Should().Equal(
             new PhotoOverviewRowDto("A-Albverein", "2022-01-02", "Paired", 1),
             new PhotoOverviewRowDto("A-Albverein", "2022-01-02", "RawOnly", 0),
             new PhotoOverviewRowDto("A-Albverein", "2022-02-01", "Edited", 2),
+            new PhotoOverviewRowDto("A-Albverein", "2022-05-01", "1.Mai_Wanderung", 1),
             new PhotoOverviewRowDto("M-Musikverein", "2022-01-01", "Empty", 0));
 
         File.Delete(Path.Combine(paired, "first.JPG"));

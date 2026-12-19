@@ -532,10 +532,11 @@ public class EventDirectoryTests
 
     [Theory]
     [InlineData("2020", "prefixA_2020-02-29_Event", false)]
-    [InlineData("2020", "A_2020-02-29_Event.invalid", false)]
+    [InlineData("2020", "A_2020-02-29_Event Invalid", false)]
     [InlineData("2020", "A_2020-13-01_Event", false)]
     [InlineData("2020", "A_2020-04-31_Event", false)]
     [InlineData("2020", "A_2020-02-29_Event-Name_2", true)]
+    [InlineData("2026", "A_2026-05-01_1.Mai_Wanderung", true)]
     [InlineData("2018", "A_2018-02-29_Event", false)]
     [InlineData("2020", "A_2020-00-31_Event", false)]
     [InlineData("2020", "A_2020-02-00_Event", true)]
