@@ -3,6 +3,9 @@
 A web-based archive management tool for the Ligachiv photo/audio/video archive.
 Runs as a single Docker container; the archive directory is mounted as a volume.
 
+LigArchivar uses the [Film-Liga archive structure specification](https://github.com/filmliga66/archivstruktur)
+as the reference for the archive hierarchy and for folder and file naming rules.
+
 ## Features
 
 - Browse the 5-level archive hierarchy (Asset → Year → Club → Event → Files)
