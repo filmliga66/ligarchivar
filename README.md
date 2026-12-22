@@ -69,6 +69,24 @@ as the reference for the archive hierarchy and for folder and file naming rules.
 
 4. Open `http://<server>:8080` in a browser and log in.
 
+### Releases and Docker tags
+
+Each merge to `main` gets a [GitHub prerelease](https://github.com/filmliga66/ligarchivar/releases)
+such as `v0.1.1-pre`. The patch number counts commits on `main` from the start
+of the release series. The login screen and the archive and audit header display
+the version baked into the running image. Local builds display `0.1.0-dev` by
+default.
+
+Use `ghcr.io/filmliga66/ligarchivar:latest` to follow the newest successfully
+published build of `main`. To pin a deployment, use the versioned image tag
+shown in its GitHub prerelease. A manually pushed stable Git tag such as
+`v0.1.0` builds an image tagged `0.1.0` and `0.1`.
+
+The prerelease workflow checks for missing releases every 15 minutes. This
+covers automatic merges that did not start a push workflow, as well as failed
+publication attempts. To retry immediately, run **Publish Prereleases** on
+`main` from the Actions tab. A retry reuses the version assigned to that commit.
+
 ### Upgrading an existing installation
 
 There is no longer a bundled password. If you relied on the previous default

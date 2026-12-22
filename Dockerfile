@@ -1,10 +1,13 @@
+ARG APP_VERSION=0.1.0-dev
+
 # ── Stage 1: Build frontend ───────────────────────────────────────────────────
 FROM node:26-alpine AS frontend-build
+ARG APP_VERSION
 WORKDIR /app/frontend
 COPY src/frontend/package*.json ./
 RUN npm ci
 COPY src/frontend/ ./
-RUN npm run build
+RUN VITE_APP_VERSION="$APP_VERSION" npm run build
 
 # ── Stage 2: Build backend ────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build
@@ -24,6 +27,8 @@ RUN sh build.sh
 
 # ── Stage 4: Runtime ─────────────────────────────────────────────────────────
 FROM mcr.microsoft.com/dotnet/aspnet:11.0
+ARG APP_VERSION
+LABEL org.opencontainers.image.version="$APP_VERSION"
 WORKDIR /app
 
 # Install curl for health checks, gosu for user switching and ffprobe for video overviews.

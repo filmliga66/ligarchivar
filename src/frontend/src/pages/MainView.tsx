@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { appVersion } from '../appVersion';
 import { getTree, getEvent, logout, UnauthorizedError } from '../api/archiveApi';
 import type { EventDetailDto, TreeNodeDto } from '../types/archive';
 import type { OverviewSelection } from '../types/yearOverview';
@@ -33,7 +34,10 @@ export function MainView({ onLoggedOut }: MainViewProps) {
   return (
     <div className={styles.layout}>
       <header className={styles.header}>
-        <span className={styles.brand}>LigArchivar</span>
+        <div className={styles.brand}>
+          <span>LigArchivar</span>
+          <span className={styles.version}>Version {appVersion}</span>
+        </div>
         <div className={styles.headerActions}>
           <a className={styles.headerAction} href={auditPath ? '/' : '/protokoll'}>
             {auditPath ? 'Archiv' : 'Protokoll'}
