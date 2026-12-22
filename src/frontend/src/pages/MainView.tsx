@@ -46,6 +46,10 @@ export function MainView({ onLoggedOut }: MainViewProps) {
   );
 }
 
+function archiveClubs(tree: TreeNodeDto[] | undefined): TreeNodeDto[] {
+  return tree?.flatMap(asset => asset.children ?? []).flatMap(year => year.children ?? []) ?? [];
+}
+
 function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Promise<void>) | null> }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [overview, setOverview] = useState<(OverviewSelection & { request: number }) | null>(null);
@@ -84,9 +88,11 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     path: selectedPath,
     detail: eventQuery.data,
     updatedAt: eventQuery.dataUpdatedAt,
+    errorUpdatedAt: eventQuery.errorUpdatedAt,
     isFetching: eventQuery.isFetching,
     isError: eventQuery.isError,
-  }, [selectedPath, eventQuery.data, eventQuery.dataUpdatedAt, eventQuery.isFetching, eventQuery.isError]);
+  }, [selectedPath, eventQuery.data, eventQuery.dataUpdatedAt, eventQuery.errorUpdatedAt,
+    eventQuery.isFetching, eventQuery.isError]);
   const nodes = useMemo(() => treeQuery.data
     && applyContentChecks(treeQuery.data, content.results, content.checking, selectedEvent),
   [treeQuery.data, content.results, content.checking, selectedEvent]);
@@ -111,23 +117,27 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     void queryClient.cancelQueries({ queryKey, exact: true });
     queryClient.setQueryData(queryKey, updated);
     content.rememberEvent({
-      path: updated.path, detail: updated, updatedAt: Date.now(), isFetching: false, isError: false,
+      path: updated.path, detail: updated, updatedAt: Date.now(), errorUpdatedAt: 0, isFetching: false, isError: false,
     });
   }
 
   function handleFolderRenamed(oldPath: string, newPath: string) {
     if (oldPath === newPath) return;
+    const clubPath = oldPath.slice(0, oldPath.lastIndexOf('/'));
+    const restartArchive = content.cancelChecks(clubPath);
     content.forgetEvent(oldPath);
     content.forgetEvent(newPath);
     void queryClient.cancelQueries({ queryKey: ['event', oldPath], exact: true });
     queryClient.removeQueries({ queryKey: ['event', newPath], exact: true, type: 'inactive' });
     setSelectedPath(current => current === oldPath ? newPath : current);
     void treeQuery.refetch();
-    const clubPath = oldPath.slice(0, oldPath.lastIndexOf('/'));
-    const club = treeQuery.data?.flatMap(asset => asset.children ?? [])
-      .flatMap(year => year.children ?? []).find(node => node.path === clubPath);
-    if (club && (content.wasRequested(clubPath) || content.results.has(oldPath))) {
-      void content.check(club.children ?? [], clubPath);
+    if (restartArchive) {
+      void handleCheckArchive();
+    } else {
+      const club = archiveClubs(treeQuery.data).find(node => node.path === clubPath);
+      if (club && (content.wasRequested(clubPath) || content.results.has(oldPath))) {
+        void content.check(club.children ?? [], clubPath);
+      }
     }
   }
 
@@ -138,14 +148,18 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     void eventQuery.refetch();
   }
 
-  function handleReload(openClubs: TreeNodeDto[]) {
+  async function handleReload(openClubs: TreeNodeDto[]) {
     setArchiveCheckError(null);
-    const clubsToCheck = openClubs.filter(club => content.wasRequested(club.path));
-    content.reset();
-    void treeQuery.refetch();
+    const clubsToCheck = new Set(openClubs.filter(club => content.wasRequested(club.path)).map(club => club.path));
+    const version = content.reset();
     void queryClient.invalidateQueries({ queryKey: ['event'], refetchType: 'none' });
     void refreshSelectedEvent();
-    for (const club of clubsToCheck) void content.check(club.children ?? [], club.path);
+
+    const refreshed = await treeQuery.refetch();
+    if (!refreshed.isSuccess || !content.isCurrentRefresh(version)) return;
+    for (const club of archiveClubs(refreshed.data)) {
+      if (clubsToCheck.has(club.path)) void content.check(club.children ?? [], club.path);
+    }
   }
 
   async function handleCheckArchive() {

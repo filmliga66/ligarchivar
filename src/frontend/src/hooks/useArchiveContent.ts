@@ -2,12 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { getTree } from '../api/archiveApi';
 import type { EventDetailDto, TreeNodeDto } from '../types/archive';
 
-type EventCheck = { status: 'checked' | 'unchecked'; problems: number; started: number };
+type EventCheck = { status: 'checked' | 'unchecked'; problems: number; started: number; completed: number };
+
+interface ContentRequest {
+  controller: AbortController;
+  skippedEvents: Set<string>;
+}
 
 export interface SelectedEventCheck {
   path: string;
   detail?: EventDetailDto;
   updatedAt: number;
+  errorUpdatedAt: number;
   isFetching: boolean;
   isError: boolean;
 }
@@ -22,25 +28,30 @@ function* eventNodes(nodes: TreeNodeDto[]): Generator<TreeNodeDto> {
 export function useArchiveContent() {
   const [results, setResults] = useState<ReadonlyMap<string, EventCheck>>(new Map());
   const [checking, setChecking] = useState<ReadonlySet<string | null>>(new Set());
-  const requests = useRef(new Map<string | null, AbortController>());
+  const requests = useRef(new Map<string | null, ContentRequest>());
+  const refresh = useRef({ version: 0 });
   const requestedClubs = useRef(new Set<string>());
 
   useEffect(() => {
     const active = requests.current;
+    const lifecycle = refresh.current;
     return () => {
-      for (const controller of active.values()) controller.abort();
+      for (const { controller } of active.values()) controller.abort();
+      lifecycle.version++;
       active.clear();
     };
   }, []);
 
   function cancelChecks(clubPath?: string) {
-    for (const [path, controller] of requests.current) {
+    const checkingArchive = requests.current.has(null);
+    for (const [path, { controller }] of requests.current) {
       if (!clubPath || path === null || path === clubPath) {
         controller.abort();
         requests.current.delete(path);
       }
     }
     setChecking(new Set(requests.current.keys()));
+    return checkingArchive;
   }
 
   function storeResults(updates: ReadonlyMap<string, EventCheck>) {
@@ -59,20 +70,20 @@ export function useArchiveContent() {
     if (clubPath === null) cancelChecks();
 
     const controller = new AbortController();
-    // Compare the scan start with any event details received while the scan is in flight.
+    const skippedEvents = new Set<string>();
     const started = Date.now();
-    const failed: EventCheck = { status: 'unchecked', problems: 0, started };
-    const updates = new Map(Array.from(eventNodes(nodes), node => [node.path, failed]));
-    requests.current.set(clubPath, controller);
+    const updates = new Map<string, EventCheck>();
+    requests.current.set(clubPath, { controller, skippedEvents });
     setChecking(new Set(requests.current.keys()));
 
     try {
       const checked = await getTree({ path: clubPath ?? undefined, signal: controller.signal });
       if (controller.signal.aborted) return;
 
+      const completed = Date.now();
       for (const node of eventNodes(checked)) {
         const status = node.contentCheckStatus === 'unchecked' ? 'unchecked' : 'checked';
-        updates.set(node.path, { status, problems: node.contentProblemCount ?? 0, started });
+        updates.set(node.path, { status, problems: node.contentProblemCount ?? 0, started, completed });
       }
       onArchiveChecked?.(checked);
     } catch (error) {
@@ -80,6 +91,12 @@ export function useArchiveContent() {
       if (clubPath === null) throw error;
     } finally {
       if (!controller.signal.aborted) {
+        const failure: EventCheck = { status: 'unchecked', problems: 0, started, completed: Date.now() };
+        for (const node of eventNodes(nodes)) {
+          if (!updates.has(node.path)) updates.set(node.path, failure);
+        }
+        // A rename or detail refresh can supersede one event while the rest of the scan finishes.
+        for (const path of skippedEvents) updates.delete(path);
         storeResults(updates);
         requests.current.delete(clubPath);
         setChecking(new Set(requests.current.keys()));
@@ -90,11 +107,11 @@ export function useArchiveContent() {
   function reset() {
     cancelChecks();
     setResults(new Map());
+    return ++refresh.current.version;
   }
 
   function forgetEvent(path: string) {
-    const clubPath = path.slice(0, path.lastIndexOf('/'));
-    cancelChecks(clubPath);
+    for (const request of requests.current.values()) request.skippedEvents.add(path);
     setResults(previous => {
       const next = new Map(previous);
       next.delete(path);
@@ -108,11 +125,13 @@ export function useArchiveContent() {
       status: 'checked',
       problems: event.detail.problemSummary.problemEntryCount,
       started: event.updatedAt,
+      completed: event.updatedAt,
     }]]));
   }
 
   return {
-    results, checking, check, reset, forgetEvent, rememberEvent,
+    results, checking, check, reset, cancelChecks, forgetEvent, rememberEvent,
+    isCurrentRefresh: (version: number) => version === refresh.current.version,
     wasRequested: (path: string) => requestedClubs.current.has(path),
   };
 }
@@ -131,8 +150,9 @@ export function applyContentChecks(
       const summary = currentEvent && currentEvent.updatedAt >= (previous?.started ?? 0)
         ? currentEvent.detail?.problemSummary
         : undefined;
+      const hasNewerError = currentEvent?.isError && currentEvent.errorUpdatedAt > (previous?.completed ?? 0);
       const contentCheckStatus = currentEvent?.isFetching || checkingAncestor ? 'checking'
-        : currentEvent?.isError ? 'unchecked'
+        : hasNewerError ? 'unchecked'
         : summary ? 'checked'
         : previous?.status ?? 'pending';
       const contentProblemCount = contentCheckStatus === 'checked'

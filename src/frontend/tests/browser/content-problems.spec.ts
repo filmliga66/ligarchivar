@@ -385,6 +385,10 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(cleanNode).toContainText('? Nicht geprüft');
 
+  await page.getByRole('button', { name: 'Archiv prüfen', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Archiv prüfen', exact: true })).toBeEnabled();
+  await expect(cleanNode).not.toContainText('? Nicht geprüft');
+
   // Also test tree request failing independently while event succeeds
   treeMode = 'pending';
   eventMode = 'ok';
@@ -440,6 +444,73 @@ test('reload rechecks only open, explicitly checked clubs and drops an older res
   await expect(eventRow).not.toContainText('⚠');
   await expect(page.getByText('M_2018-06-01_Konzert', { exact: true }).locator('..'))
     .toContainText('Prüfung ausstehend');
+});
+
+test('a failed club check after reload marks newly discovered events as unchecked', async ({ page }) => {
+  const newName = 'A_2018-05-04_Neu';
+  const updatedTree = structuredClone(tree);
+  updatedTree[0].children![0].children![0].children!.push({
+    name: newName, path: `${clubPath}/${newName}`, nodeType: 'event', isValid: true, children: null,
+  });
+  let isReload = false;
+
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname !== '/api/archive/tree') return route.abort();
+    if (url.searchParams.get('includeContent') === 'false') {
+      return route.fulfill({ json: structure(isReload ? updatedTree : tree) });
+    }
+    return isReload ? route.fulfill({ status: 500 }) : route.fulfill({ json: clubEvents });
+  });
+
+  await page.goto('/');
+  await page.getByText('Digitalfoto', { exact: true }).click();
+  await page.getByText('2018', { exact: true }).click();
+  await page.getByText('A-Albverein', { exact: true }).click();
+  await expect(page.getByText('⚠ 3 Inhalt', { exact: true })).toBeVisible();
+
+  isReload = true;
+  await page.getByRole('button', { name: 'Neu laden' }).click();
+  const addedEvent = page.getByText(newName, { exact: true }).locator('..');
+  await expect(addedEvent).toContainText('? Nicht geprüft');
+  await expect(addedEvent).not.toContainText('Prüfung ausstehend');
+});
+
+test('renaming files preserves the rest of an in-progress archive check', async ({ page }) => {
+  let releaseArchiveCheck: (() => void) | undefined;
+
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname === '/api/archive/tree') {
+      if (url.searchParams.get('includeContent') === 'false') return route.fulfill({ json: structure(tree) });
+      await new Promise<void>(resolve => { releaseArchiveCheck = resolve; });
+      return route.fulfill({ json: tree });
+    }
+    if (url.pathname === '/api/events') return route.fulfill({ json: problemEvent });
+    if (url.pathname === '/api/events/rename') {
+      return route.fulfill({ json: { ...problemEvent, files: cleanEvent.files, problemSummary: cleanEvent.problemSummary } });
+    }
+    return route.abort();
+  });
+
+  await page.goto('/');
+  await page.getByTitle('Alle aufklappen').click();
+  await page.getByText('A_2018-05-01_Probleme', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Umbenennen', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Archiv prüfen', exact: true }).click();
+  await expect.poll(() => releaseArchiveCheck).toBeTruthy();
+  await page.getByRole('button', { name: 'Umbenennen', exact: true }).click();
+  await expect(page.getByText('2 Dateigruppen · Keine Probleme')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Archiv wird geprüft…' })).toBeDisabled();
+
+  releaseArchiveCheck!();
+  const otherEvent = page.getByText('M_2018-06-01_Konzert', { exact: true }).locator('..');
+  await expect(otherEvent).toContainText('⚠ 2 Inhalt');
+  const renamedEvent = page.getByRole('tree').getByText('A_2018-05-01_Probleme', { exact: true }).locator('..');
+  await expect(renamedEvent).not.toContainText('⚠');
 });
 
 test('enabling the filter while a rename deletion preview is in flight cancels confirmation', async ({ page }) => {
