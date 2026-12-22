@@ -18,15 +18,16 @@ public class ArchiveController : ControllerBase
     }
 
     /// <summary>
-    /// Returns the full archive tree or a subtree starting from the given path.
+    /// Returns the archive tree or a subtree, optionally skipping event content inspection.
     /// </summary>
     [HttpGet("tree")]
-    public ActionResult<TreeNodeDto[]> GetTree([FromQuery] string? path = null)
+    public ActionResult<TreeNodeDto[]> GetTree([FromQuery] string? path = null, [FromQuery] bool includeContent = true,
+        CancellationToken cancellationToken = default)
     {
         if (path != null && !ArchiveService.ValidatePath(path))
             return BadRequest("Invalid path.");
 
-        var tree = _archiveService.GetTree(path);
+        var tree = _archiveService.GetTree(path, includeContent, cancellationToken);
         return Ok(tree);
     }
 }

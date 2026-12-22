@@ -29,7 +29,7 @@ test('confirms the concrete preview, restores a running job on reopen, and shows
   let job: RawConversionJob | null = null;
   const timestampUtc = '2026-12-03T19:00:00Z';
   await page.route('**/api/auth/status', route => route.fulfill({ json: { authenticated: true } }));
-  await page.route('**/api/archive/tree', route => route.fulfill({ json: [{
+  await page.route(url => url.pathname === '/api/archive/tree', route => route.fulfill({ json: [{
     name: 'Digitalfoto', path: 'Digitalfoto', nodeType: 'asset', isValid: true, children: [{
       name: '2022', path: 'Digitalfoto/2022', nodeType: 'year', isValid: true, children: [{
         name: 'A-Albverein', path: 'Digitalfoto/2022/A-Albverein', nodeType: 'club', isValid: true, children: [{

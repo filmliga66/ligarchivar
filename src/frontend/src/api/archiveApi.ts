@@ -134,17 +134,18 @@ export async function logout(): Promise<void> {
 
 // ── Archive tree ──────────────────────────────────────────────────────────────
 
-export async function getTree(path?: string): Promise<TreeNodeDto[]> {
-  const url = path
-    ? `/api/archive/tree?path=${encodeURIComponent(path)}`
-    : '/api/archive/tree';
-  return apiFetch<TreeNodeDto[]>(url);
+export function getTree(options: { path?: string; includeContent?: boolean; signal?: AbortSignal } = {}): Promise<TreeNodeDto[]> {
+  const query = new URLSearchParams();
+  if (options.path) query.set('path', options.path);
+  if (options.includeContent === false) query.set('includeContent', 'false');
+  const url = query.size ? `/api/archive/tree?${query}` : '/api/archive/tree';
+  return apiFetch<TreeNodeDto[]>(url, { signal: options.signal });
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
 
-export async function getEvent(path: string): Promise<EventDetailDto> {
-  return apiFetch<EventDetailDto>(`/api/events?path=${encodeURIComponent(path)}`);
+export async function getEvent(path: string, signal?: AbortSignal): Promise<EventDetailDto> {
+  return apiFetch<EventDetailDto>(`/api/events?path=${encodeURIComponent(path)}`, { signal });
 }
 
 export function renameEventFolder(path: string, newName: string): Promise<{ path: string }> {

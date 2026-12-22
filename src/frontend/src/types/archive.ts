@@ -2,7 +2,7 @@
 
 export type NodeType = 'asset' | 'year' | 'club' | 'event' | 'invalid' | 'ignored';
 
-export type ContentCheckStatus = 'checked' | 'unchecked';
+export type ContentCheckStatus = 'pending' | 'checking' | 'checked' | 'unchecked';
 
 export interface TreeNodeDto {
   name: string;
@@ -13,6 +13,8 @@ export interface TreeNodeDto {
   contentCheckStatus?: ContentCheckStatus;
   contentProblemCount?: number;
   uncheckedEventCount?: number;
+  pendingEventCount?: number;
+  checkingEventCount?: number;
 }
 
 export interface EventProblemSummaryDto {

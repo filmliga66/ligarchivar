@@ -27,7 +27,7 @@ test.use({ viewport: { width: 1280, height: 720 } });
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/auth/status', (route) => route.fulfill({ json: { authenticated: true } }));
-  await page.route('**/api/archive/tree', (route) => route.fulfill({ json: tree }));
+  await page.route(url => url.pathname === '/api/archive/tree', (route) => route.fulfill({ json: tree }));
   await page.goto('/');
 });
 
