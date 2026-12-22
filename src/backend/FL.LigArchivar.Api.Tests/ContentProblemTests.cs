@@ -73,6 +73,47 @@ public class ContentProblemTests
         musikverein.Children!.Single().ContentProblemCount.Should().Be(2);
     }
 
+    [Fact]
+    public async Task GetTree_StructureSkipsFileListingAndClubCheckStaysInItsBranch()
+    {
+        const string clubPath = "Digitalfoto/2018/A-Albverein";
+        const string unreadableEvent = "/archive/Digitalfoto/2018/M-Musikverein/M_2018-05-01_Unlesbar";
+        var listedDirectories = new List<string>();
+        var fs = new FailingEventReadFileSystem(new Dictionary<string, MockFileData>
+        {
+            [$"/archive/{clubPath}/A_2018-05-01_Probleme/falsch.jpg"] = new("bad"),
+            [$"{unreadableEvent}/M_2018-05-01_001.jpg"] = new("locked"),
+        }, unreadableEvent, () => new IOException("Unreadable event."), listedDirectories.Add);
+        fs.AddDirectory($"/archive/{clubPath}/Ungültig");
+
+        await using var factory = new ArchiveApiFactory(fs);
+        using var client = await factory.CreateAuthenticatedClientAsync();
+
+        var structure = (await client.GetFromJsonAsync<TreeNodeDto[]>("/api/archive/tree?includeContent=false"))!;
+        var asset = structure.Should().ContainSingle().Subject;
+        asset.IsValid.Should().BeFalse();
+        asset.ContentCheckStatus.Should().Be("pending");
+        asset.ContentProblemCount.Should().Be(0);
+        asset.UncheckedEventCount.Should().Be(0);
+        var club = asset.Children!.Single().Children!.Single(node => node.Path == clubPath);
+        var events = club.Children!.Where(node => node.NodeType == "event");
+        events.Should().NotBeEmpty().And.OnlyContain(node => node.ContentCheckStatus == "pending");
+        listedDirectories.Should().BeEmpty();
+
+        var checkedClub = (await client.GetFromJsonAsync<TreeNodeDto[]>(
+            $"/api/archive/tree?path={Uri.EscapeDataString(clubPath)}"))!;
+        checkedClub.Should().ContainSingle(node => node.ContentProblemCount == 1)
+            .Which.ContentCheckStatus.Should().Be("checked");
+        listedDirectories.Should().OnlyContain(path => path.StartsWith($"/archive/{clubPath}/", StringComparison.Ordinal));
+        var clubReads = listedDirectories.Count;
+        clubReads.Should().BeGreaterThan(0);
+        listedDirectories.Clear();
+
+        var checkedArchive = (await client.GetFromJsonAsync<TreeNodeDto[]>("/api/archive/tree"))!;
+        checkedArchive.Single().UncheckedEventCount.Should().Be(1);
+        listedDirectories.Should().HaveCount(clubReads + 1).And.Contain(unreadableEvent);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -173,11 +214,12 @@ public class ContentProblemTests
         public FailingEventReadFileSystem(
             Dictionary<string, MockFileData> files,
             string failingDirectory,
-            Func<Exception> createException)
+            Func<Exception> createException,
+            Action<string>? onGetFiles = null)
             : base(files, "/archive")
         {
             _directoryInfoFactory = new FailingDirectoryInfoFactory(
-                this, base.DirectoryInfo, failingDirectory, createException);
+                this, base.DirectoryInfo, failingDirectory, createException, onGetFiles);
         }
 
         public override IDirectoryInfoFactory DirectoryInfo => _directoryInfoFactory;
@@ -186,7 +228,8 @@ public class ContentProblemTests
             IFileSystem fileSystem,
             IDirectoryInfoFactory inner,
             string failingDirectory,
-            Func<Exception> createException) : IDirectoryInfoFactory
+            Func<Exception> createException,
+            Action<string>? onGetFiles) : IDirectoryInfoFactory
         {
             public IFileSystem FileSystem => fileSystem;
 
@@ -197,13 +240,14 @@ public class ContentProblemTests
                 directoryInfo is null ? null : Wrap(inner.Wrap(directoryInfo)!);
 
             private IDirectoryInfo Wrap(IDirectoryInfo info) =>
-                new FailingDirectoryInfo(info, failingDirectory, createException);
+                new FailingDirectoryInfo(info, failingDirectory, createException, onGetFiles);
         }
 
         private sealed class FailingDirectoryInfo(
             IDirectoryInfo inner,
             string failingDirectory,
-            Func<Exception> createException) : IDirectoryInfo
+            Func<Exception> createException,
+            Action<string>? onGetFiles) : IDirectoryInfo
         {
             public IFileSystem FileSystem => inner.FileSystem;
             public FileAttributes Attributes { get => inner.Attributes; set => inner.Attributes = value; }
@@ -246,6 +290,7 @@ public class ContentProblemTests
 
             public IFileInfo[] GetFiles()
             {
+                onGetFiles?.Invoke(inner.FullName);
                 if (string.Equals(inner.FullName, failingDirectory, StringComparison.Ordinal))
                     throw createException();
                 return inner.GetFiles();
@@ -264,7 +309,7 @@ public class ContentProblemTests
             public IFileSystemInfo? ResolveLinkTarget(bool returnFinalTarget) => inner.ResolveLinkTarget(returnFinalTarget);
 
             private IEnumerable<IDirectoryInfo> WrapDirs(IEnumerable<IDirectoryInfo> dirs) =>
-                dirs.Select(dir => new FailingDirectoryInfo(dir, failingDirectory, createException));
+                dirs.Select(dir => new FailingDirectoryInfo(dir, failingDirectory, createException, onGetFiles));
         }
     }
 }

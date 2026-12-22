@@ -104,6 +104,15 @@ const tree: TreeNodeDto[] = [
   },
 ];
 
+const clubEvents = tree[0].children![0].children![0].children!;
+const structure = (nodes: TreeNodeDto[]): TreeNodeDto[] => nodes.map(node => ({
+  ...node,
+  contentCheckStatus: 'pending',
+  contentProblemCount: 0,
+  uncheckedEventCount: 0,
+  children: node.children ? structure(node.children) : null,
+}));
+
 const problemEvent: EventDetailDto = {
   name: 'A_2018-05-01_Probleme',
   path: problemEventPath,
@@ -208,6 +217,8 @@ const cleanEvent: EventDetailDto = {
 
 test('shows distinct tree badges, summary, plain-text reasons, persistent filter, rename lock, and reload states', async ({ page }) => {
   let treeMode: 'ok' | 'pending' | 'error' = 'ok';
+  let releaseFirstClubCheck: (() => void) | undefined;
+  const contentRequests: (string | null)[] = [];
   let eventMode: 'ok' | 'pending' | 'error' = 'ok';
   let releasePendingTree: (() => void) | null = null;
   let releasePendingEvent: (() => void) | null = null;
@@ -221,6 +232,14 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
       return route.fulfill({ json: { authenticated: true } });
     }
     if (url.pathname === '/api/archive/tree') {
+      if (url.searchParams.get('includeContent') !== 'false') {
+        const path = url.searchParams.get('path');
+        contentRequests.push(path);
+        if (path === clubPath && contentRequests.length === 1) {
+          await new Promise<void>(resolve => { releaseFirstClubCheck = resolve; });
+        }
+        return route.fulfill({ json: path === clubPath ? clubEvents : tree });
+      }
       if (treeMode === 'pending') {
         await new Promise<void>((resolve) => {
           releasePendingTree = resolve;
@@ -229,7 +248,7 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
       if (treeMode === 'error') {
         return route.fulfill({ status: 500, json: { message: 'Baum-Fehler' } });
       }
-      return route.fulfill({ json: tree });
+      return route.fulfill({ json: structure(tree) });
     }
     if (url.pathname === '/api/events') {
       const path = url.searchParams.get('path');
@@ -247,7 +266,7 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
     }
     if (url.pathname === '/api/events/rename') {
       renameBodies.push(request.postDataJSON());
-      return route.fulfill({ json: cleanEvent });
+      return route.fulfill({ json: { ...cleanEvent, path: problemEventPath, name: problemEvent.name } });
     }
     return route.abort();
   });
@@ -257,24 +276,38 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   const nodeRow = (name: string) =>
     page.getByRole('treeitem').filter({ has: page.getByText(name, { exact: true }) }).last().locator(':scope > div');
 
-  // Asset level: ! Ordner, ⚠ 2 Ordner, ? Nicht geprüft
   const assetRow = nodeRow('Digitalfoto');
   await expect(assetRow).toContainText('! Ordner');
-  await expect(assetRow).toContainText('⚠ 2 Ordner');
-  await expect(assetRow).toContainText('? Nicht geprüft');
+  await expect(assetRow).toContainText('Prüfung ausstehend');
+  await expect(assetRow).not.toContainText('⚠');
 
+  await page.getByTitle('Alle aufklappen').click();
+  const problemNode = nodeRow('A_2018-05-01_Probleme');
+  await expect(problemNode).toContainText('Prüfung ausstehend');
+  expect(contentRequests).toEqual([]);
+
+  await page.getByTitle('Alle zuklappen').click();
   await page.getByText('Digitalfoto', { exact: true }).click();
   await page.getByText('2018', { exact: true }).click();
   const albvereinItem = nodeRow('A-Albverein');
   await expect(albvereinItem).toContainText('! Ordner');
-  await expect(albvereinItem).toContainText('⚠ 1 Ordner');
-  await expect(albvereinItem).toContainText('? Nicht geprüft');
-
   await page.getByText('A-Albverein', { exact: true }).click();
-  const problemNode = nodeRow('A_2018-05-01_Probleme');
+  await expect(problemNode).toContainText('Prüfung läuft…');
+  await expect.poll(() => contentRequests).toEqual([clubPath]);
+  releaseFirstClubCheck!();
+
   await expect(problemNode).toContainText('⚠ 3 Inhalt');
   await expect(problemNode).not.toContainText('! Ordner');
   await expect(problemNode).not.toContainText('? Nicht geprüft');
+  await expect(albvereinItem).toContainText('⚠ 1 Ordner');
+  await expect(albvereinItem).toContainText('? Nicht geprüft');
+  await expect(assetRow).toContainText('⚠ 1 Ordner (Teilprüfung)');
+  await expect(assetRow).toContainText('Prüfung ausstehend');
+
+  await page.getByRole('button', { name: 'Archiv prüfen', exact: true }).click();
+  await expect(assetRow).toContainText('⚠ 2 Ordner');
+  await expect(assetRow).not.toContainText('Prüfung ausstehend');
+  expect(contentRequests).toEqual([clubPath, null]);
 
   const cleanNode = nodeRow('A_2018-05-02_Sauber');
   await expect(cleanNode).not.toContainText('⚠');
@@ -336,14 +369,15 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   await filterBtn.click();
   await expect(page.getByText('Keine Probleme in dieser Veranstaltung gefunden.')).toBeVisible();
 
-  // Tree settles ok while event request stays pending -> tree must still show ? Nicht geprüft
+  // The pending event refresh must hide the old event result even after the tree refresh succeeds.
   treeMode = 'ok';
   eventMode = 'pending';
   await page.getByRole('button', { name: 'Neu laden' }).click();
-  await expect(cleanNode).toContainText('? Nicht geprüft');
+  await expect(cleanNode).toContainText('Prüfung läuft…');
   await expect(page.getByText(/Keine Probleme/)).toHaveCount(0);
   await expect(page.getByText('Prüfstatus wird geladen…')).toBeVisible();
 
+  await expect.poll(() => releasePendingEvent).toBeTruthy();
   eventMode = 'error';
   releasePendingEvent!();
   // Wait for React Query retries (2 retries) to settle into error state
@@ -355,11 +389,57 @@ test('shows distinct tree badges, summary, plain-text reasons, persistent filter
   treeMode = 'pending';
   eventMode = 'ok';
   await page.getByRole('button', { name: 'Neu laden' }).click();
-  await expect(cleanNode).toContainText('? Nicht geprüft');
+  await expect.poll(() => releasePendingTree).toBeTruthy();
   treeMode = 'error';
   releasePendingTree!();
   await expect(page.getByText('Baum-Fehler')).toBeVisible({ timeout: 15_000 });
   await expect(cleanNode).toContainText('? Nicht geprüft');
+});
+
+test('reload rechecks only open, explicitly checked clubs and drops an older response', async ({ page }) => {
+  const calls: string[] = [];
+  let releaseOldCheck: (() => void) | undefined;
+
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname !== '/api/archive/tree') return route.abort();
+    if (url.searchParams.get('includeContent') === 'false') {
+      calls.push('structure');
+      return route.fulfill({ json: structure(tree) });
+    }
+
+    calls.push(url.searchParams.get('path') ?? 'archive');
+    if (!releaseOldCheck) {
+      await new Promise<void>(resolve => { releaseOldCheck = resolve; });
+      // Depending on timing, the browser may already have canceled the request.
+      await route.fulfill({ json: clubEvents }).catch(() => undefined);
+      return;
+    }
+    return route.fulfill({ json: clubEvents.map(event => ({ ...event, contentProblemCount: 0 })) });
+  });
+
+  await page.goto('/');
+  await page.getByText('Digitalfoto', { exact: true }).click();
+  await page.getByText('2018', { exact: true }).click();
+  await page.getByText('A-Albverein', { exact: true }).click();
+  await expect.poll(() => releaseOldCheck).toBeTruthy();
+  await page.getByTitle('Alle aufklappen').click();
+  const oldRequestCanceled = page.waitForEvent('requestfailed', request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/archive/tree' && url.searchParams.get('path') === clubPath;
+  });
+  await page.getByRole('button', { name: 'Neu laden' }).click();
+  await oldRequestCanceled;
+  await expect.poll(() => calls.slice().sort()).toEqual([clubPath, clubPath, 'structure', 'structure'].sort());
+
+  const eventRow = page.getByText('A_2018-05-01_Probleme', { exact: true }).locator('..');
+  await expect(eventRow).not.toContainText('Prüfung läuft…');
+  await expect(eventRow).not.toContainText('Prüfung ausstehend');
+  releaseOldCheck!();
+  await expect(eventRow).not.toContainText('⚠');
+  await expect(page.getByText('M_2018-06-01_Konzert', { exact: true }).locator('..'))
+    .toContainText('Prüfung ausstehend');
 });
 
 test('enabling the filter while a rename deletion preview is in flight cancels confirmation', async ({ page }) => {

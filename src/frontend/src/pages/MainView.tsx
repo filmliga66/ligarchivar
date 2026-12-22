@@ -1,7 +1,7 @@
-import { useState, useCallback, useRef, type RefObject } from 'react';
+import { useState, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getTree, getEvent, logout, UnauthorizedError } from '../api/archiveApi';
-import type { EventDetailDto } from '../types/archive';
+import type { EventDetailDto, TreeNodeDto } from '../types/archive';
 import type { OverviewSelection } from '../types/yearOverview';
 import { ArchiveSplitView } from '../components/ArchiveSplitView';
 import { ArchiveTree } from '../components/ArchiveTree';
@@ -9,6 +9,7 @@ import { FileList, type SortMode } from '../components/FileList';
 import { RawConversionPanel } from '../components/RawConversionPanel';
 import { RenameControls } from '../components/RenameControls';
 import { YearOverviewPanel } from '../components/YearOverviewPanel';
+import { applyContentChecks, useArchiveContent, type SelectedEventCheck } from '../hooks/useArchiveContent';
 import { AuditView } from './AuditView';
 import styles from './MainView.module.css';
 
@@ -53,10 +54,13 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
   const [fileOrder, setFileOrder] = useState<string[]>([]);
   const queryClient = useQueryClient();
 
+  const content = useArchiveContent();
+  const [archiveCheckError, setArchiveCheckError] = useState<string | null>(null);
+
   // ── Tree query ──────────────────────────────────────────────────────────────
   const treeQuery = useQuery({
     queryKey: ['archive-tree'] as const,
-    queryFn: () => getTree(),
+    queryFn: ({ signal }) => getTree({ includeContent: false, signal }),
     staleTime: 30_000,
     retry: (failureCount, error) => {
       if (error instanceof UnauthorizedError) return false;
@@ -67,7 +71,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
   // ── Event detail query ──────────────────────────────────────────────────────
   const eventQuery = useQuery({
     queryKey: ['event', selectedPath] as const,
-    queryFn: () => getEvent(selectedPath!),
+    queryFn: ({ signal }) => getEvent(selectedPath!, signal),
     enabled: selectedPath != null,
     staleTime: 10_000,
     retry: (failureCount, error) => {
@@ -76,35 +80,83 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     },
   });
 
+  const selectedEvent = useMemo<SelectedEventCheck | undefined>(() => selectedPath === null ? undefined : {
+    path: selectedPath,
+    detail: eventQuery.data,
+    updatedAt: eventQuery.dataUpdatedAt,
+    isFetching: eventQuery.isFetching,
+    isError: eventQuery.isError,
+  }, [selectedPath, eventQuery.data, eventQuery.dataUpdatedAt, eventQuery.isFetching, eventQuery.isError]);
+  const nodes = useMemo(() => treeQuery.data
+    && applyContentChecks(treeQuery.data, content.results, content.checking, selectedEvent),
+  [treeQuery.data, content.results, content.checking, selectedEvent]);
+
   function handleSelectEvent(path: string) {
+    content.rememberEvent(selectedEvent);
     setOverview(null);
     setSelectedPath(path);
     setEventError(null);
   }
 
   function handleSelectOverview(selection: OverviewSelection) {
+    content.rememberEvent(selectedEvent);
     setSelectedPath(null);
     setEventError(null);
     setOverview(previous => ({ ...selection, request: (previous?.request ?? 0) + 1 }));
   }
 
   function handleRenamed(updated: EventDetailDto) {
-    // Write the rename result directly into the query cache so the UI
-    // updates immediately without a round-trip, then refresh the tree.
-    queryClient.setQueryData(['event', selectedPath], updated);
-    void treeQuery.refetch();
+    content.forgetEvent(updated.path);
+    const queryKey = ['event', updated.path] as const;
+    void queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, updated);
+    content.rememberEvent({
+      path: updated.path, detail: updated, updatedAt: Date.now(), isFetching: false, isError: false,
+    });
   }
 
   function handleFolderRenamed(oldPath: string, newPath: string) {
-    // The destination may be cached from a previously renamed or removed event.
+    if (oldPath === newPath) return;
+    content.forgetEvent(oldPath);
+    content.forgetEvent(newPath);
+    void queryClient.cancelQueries({ queryKey: ['event', oldPath], exact: true });
     queryClient.removeQueries({ queryKey: ['event', newPath], exact: true, type: 'inactive' });
     setSelectedPath(current => current === oldPath ? newPath : current);
     void treeQuery.refetch();
+    const clubPath = oldPath.slice(0, oldPath.lastIndexOf('/'));
+    const club = treeQuery.data?.flatMap(asset => asset.children ?? [])
+      .flatMap(year => year.children ?? []).find(node => node.path === clubPath);
+    if (club && (content.wasRequested(clubPath) || content.results.has(oldPath))) {
+      void content.check(club.children ?? [], clubPath);
+    }
   }
 
-  function handleReload() {
+  async function refreshSelectedEvent() {
+    if (!selectedPath) return;
+    content.forgetEvent(selectedPath);
+    await queryClient.cancelQueries({ queryKey: ['event', selectedPath], exact: true });
+    void eventQuery.refetch();
+  }
+
+  function handleReload(openClubs: TreeNodeDto[]) {
+    setArchiveCheckError(null);
+    const clubsToCheck = openClubs.filter(club => content.wasRequested(club.path));
+    content.reset();
     void treeQuery.refetch();
-    if (selectedPath) void eventQuery.refetch();
+    void queryClient.invalidateQueries({ queryKey: ['event'], refetchType: 'none' });
+    void refreshSelectedEvent();
+    for (const club of clubsToCheck) void content.check(club.children ?? [], club.path);
+  }
+
+  async function handleCheckArchive() {
+    setArchiveCheckError(null);
+    try {
+      await content.check(treeQuery.data ?? [], null, checked => {
+        queryClient.setQueryData(['archive-tree'], checked);
+      });
+    } catch {
+      setArchiveCheckError('Die Inhaltsprüfung des Archivs ist fehlgeschlagen.');
+    }
   }
 
   const handleOrderChange = useCallback((order: string[]) => {
@@ -132,17 +184,20 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
       <>
         {treeQuery.isLoading && <p className={styles.loading}>Archiv wird geladen…</p>}
         {treeErrorMsg && <p className={styles.errorText}>{treeErrorMsg}</p>}
-        {treeQuery.data && (
+        {archiveCheckError && <p className={styles.errorText} role="alert">{archiveCheckError}</p>}
+        {nodes && (
           <ArchiveTree
-            nodes={treeQuery.data}
+            nodes={nodes}
             selectedPath={overview?.path ?? selectedPath}
             onSelectEvent={handleSelectEvent}
             onSelectOverview={handleSelectOverview}
             onFolderRenamed={handleFolderRenamed}
+            onCheckClub={club => { void content.check(club.children ?? [], club.path); }}
+            onCheckArchive={handleCheckArchive}
             onReload={handleReload}
-            isReloading={treeQuery.isFetching || eventQuery.isFetching}
-            isTreeReloading={treeQuery.isFetching || eventQuery.isFetching}
-            hasTreeReloadError={treeQuery.isError || eventQuery.isError}
+            isReloading={treeQuery.isFetching}
+            isCheckingArchive={content.checking.has(null)}
+            hasTreeReloadError={treeQuery.isError}
           />
         )}
       </>
@@ -161,7 +216,7 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
               event={eventDetail}
               fileOrder={fileOrder}
               onRenamed={handleRenamed}
-              onReload={handleReload}
+              onReload={refreshSelectedEvent}
               isFilterActive={onlyProblems}
             />
           </div>

@@ -12,7 +12,7 @@ namespace FL.LigArchivar.Api.Services;
 
 /// <summary>
 /// Thin service that bridges the API layer with the Core domain model.
-/// Caches the archive tree and serializes write operations.
+/// Reads the archive tree and serializes write operations.
 /// </summary>
 public sealed class ArchiveService : IDisposable
 {
@@ -27,9 +27,6 @@ public sealed class ArchiveService : IDisposable
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly byte[] _confirmationKey = RandomNumberGenerator.GetBytes(32);
 
-    // Simple in-memory cache: reload tree on every read request (archive is local I/O).
-    // For large archives, consider caching with a stale-on-write invalidation strategy.
-
     public ArchiveService(IFileSystem fileSystem, ILogger<ArchiveService> logger, IConfiguration configuration,
         RenameAuditStore audit, RawConversionStore rawStore)
     {
@@ -42,8 +39,10 @@ public sealed class ArchiveService : IDisposable
 
     // ── Tree ──────────────────────────────────────────────────────────────────
 
-    public TreeNodeDto[] GetTree(string? relativePath = null)
+    public TreeNodeDto[] GetTree(string? relativePath = null, bool includeContent = true,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!Core.ArchiveRoot.TryCreate(_archiveRoot, _fileSystem, out var root) || root == null)
         {
             _logger.LogWarning("Archive root '{ArchiveRoot}' does not exist or could not be loaded.", _archiveRoot);
@@ -61,7 +60,7 @@ public sealed class ArchiveService : IDisposable
                 return [];
         }
 
-        return items.Select(item => MapToTreeNode(item, relativePath)).ToArray();
+        return items.Select(item => MapToTreeNode(item, relativePath, includeContent, cancellationToken)).ToArray();
     }
 
     // ── Event ─────────────────────────────────────────────────────────────────
@@ -386,8 +385,10 @@ public sealed class ArchiveService : IDisposable
 
     // ── Mapping ───────────────────────────────────────────────────────────────
 
-    private TreeNodeDto MapToTreeNode(IFileSystemItem item, string? parentPath)
+    private TreeNodeDto MapToTreeNode(IFileSystemItem item, string? parentPath, bool includeContent,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var nodePath = string.IsNullOrEmpty(parentPath)
             ? item.Name
             : parentPath.TrimEnd('/') + "/" + item.Name;
@@ -405,6 +406,9 @@ public sealed class ArchiveService : IDisposable
 
         if (item is EventDirectory eventDir)
         {
+            if (!includeContent)
+                return new TreeNodeDto(item.Name, nodePath, item.IsValid, nodeType, null, "pending");
+
             try
             {
                 eventDir.LoadChildren();
@@ -437,19 +441,21 @@ public sealed class ArchiveService : IDisposable
         TreeNodeDto[]? children = null;
         var contentProblemCount = 0;
         var uncheckedEventCount = 0;
+        var hasPendingContent = false;
         if (item is IFileSystemItemWithChildren container)
         {
-            children = container.Children.Select(c => MapToTreeNode(c, nodePath)).ToArray();
+            children = container.Children.Select(c => MapToTreeNode(c, nodePath, includeContent, cancellationToken)).ToArray();
             foreach (var child in children)
             {
                 contentProblemCount += child.NodeType == "event"
                     ? (child.ContentProblemCount > 0 ? 1 : 0)
                     : child.ContentProblemCount;
                 uncheckedEventCount += child.UncheckedEventCount;
+                hasPendingContent |= child.ContentCheckStatus == "pending";
             }
         }
 
-        var contentCheckStatus = uncheckedEventCount > 0 ? "unchecked" : "checked";
+        var contentCheckStatus = hasPendingContent ? "pending" : uncheckedEventCount > 0 ? "unchecked" : "checked";
         return new TreeNodeDto(
             item.Name,
             nodePath,
