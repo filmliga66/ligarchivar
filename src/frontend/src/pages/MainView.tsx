@@ -9,7 +9,7 @@ import { FileList, type SortMode } from '../components/FileList';
 import { RawConversionPanel } from '../components/RawConversionPanel';
 import { RenameControls } from '../components/RenameControls';
 import { YearOverviewPanel } from '../components/YearOverviewPanel';
-import { applyContentChecks, useArchiveContent, type SelectedEventCheck } from '../hooks/useArchiveContent';
+import { applyContentChecks, eventPaths, useArchiveContent, type SelectedEventCheck } from '../hooks/useArchiveContent';
 import { AuditView } from './AuditView';
 import styles from './MainView.module.css';
 
@@ -131,12 +131,17 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     queryClient.removeQueries({ queryKey: ['event', newPath], exact: true, type: 'inactive' });
     setSelectedPath(current => current === oldPath ? newPath : current);
     void treeQuery.refetch();
+
+    function pathsAfterRename(nodes?: TreeNodeDto[]) {
+      return [...eventPaths(nodes).filter(path => path !== oldPath), newPath];
+    }
+
     if (restartArchive) {
-      void handleCheckArchive();
+      void handleCheckArchive(pathsAfterRename(treeQuery.data));
     } else {
       const club = archiveClubs(treeQuery.data).find(node => node.path === clubPath);
       if (club && (content.wasRequested(clubPath) || content.results.has(oldPath))) {
-        void content.check(club.children ?? [], clubPath);
+        void content.check(pathsAfterRename(club.children ?? undefined), clubPath);
       }
     }
   }
@@ -158,14 +163,14 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
     const refreshed = await treeQuery.refetch();
     if (!refreshed.isSuccess || !content.isCurrentRefresh(version)) return;
     for (const club of archiveClubs(refreshed.data)) {
-      if (clubsToCheck.has(club.path)) void content.check(club.children ?? [], club.path);
+      if (clubsToCheck.has(club.path)) void content.check(eventPaths(club.children ?? undefined), club.path);
     }
   }
 
-  async function handleCheckArchive() {
+  async function handleCheckArchive(expectedPaths = eventPaths(treeQuery.data)) {
     setArchiveCheckError(null);
     try {
-      await content.check(treeQuery.data ?? [], null, checked => {
+      await content.check(expectedPaths, null, checked => {
         queryClient.setQueryData(['archive-tree'], checked);
       });
     } catch {
@@ -206,8 +211,8 @@ function ArchiveView({ cancelOverview }: { cancelOverview: RefObject<(() => Prom
             onSelectEvent={handleSelectEvent}
             onSelectOverview={handleSelectOverview}
             onFolderRenamed={handleFolderRenamed}
-            onCheckClub={club => { void content.check(club.children ?? [], club.path); }}
-            onCheckArchive={handleCheckArchive}
+            onCheckClub={club => { void content.check(eventPaths(club.children ?? undefined), club.path); }}
+            onCheckArchive={() => { void handleCheckArchive(); }}
             onReload={handleReload}
             isReloading={treeQuery.isFetching}
             isCheckingArchive={content.checking.has(null)}

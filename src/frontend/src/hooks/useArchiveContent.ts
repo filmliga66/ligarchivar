@@ -25,6 +25,10 @@ function* eventNodes(nodes: TreeNodeDto[]): Generator<TreeNodeDto> {
   }
 }
 
+export function eventPaths(nodes: TreeNodeDto[] = []): string[] {
+  return Array.from(eventNodes(nodes), node => node.path);
+}
+
 export function useArchiveContent() {
   const [results, setResults] = useState<ReadonlyMap<string, EventCheck>>(new Map());
   const [checking, setChecking] = useState<ReadonlySet<string | null>>(new Set());
@@ -64,7 +68,7 @@ export function useArchiveContent() {
     });
   }
 
-  async function check(nodes: TreeNodeDto[], clubPath: string | null, onArchiveChecked?: (tree: TreeNodeDto[]) => void) {
+  async function check(expectedPaths: string[], clubPath: string | null, onArchiveChecked?: (tree: TreeNodeDto[]) => void) {
     if (clubPath !== null) requestedClubs.current.add(clubPath);
     if (requests.current.has(null) || requests.current.has(clubPath)) return;
     if (clubPath === null) cancelChecks();
@@ -92,8 +96,8 @@ export function useArchiveContent() {
     } finally {
       if (!controller.signal.aborted) {
         const failure: EventCheck = { status: 'unchecked', problems: 0, started, completed: Date.now() };
-        for (const node of eventNodes(nodes)) {
-          if (!updates.has(node.path)) updates.set(node.path, failure);
+        for (const path of expectedPaths) {
+          if (!updates.has(path)) updates.set(path, failure);
         }
         // A rename or detail refresh can supersede one event while the rest of the scan finishes.
         for (const path of skippedEvents) updates.delete(path);

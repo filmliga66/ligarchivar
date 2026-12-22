@@ -513,6 +513,45 @@ test('renaming files preserves the rest of an in-progress archive check', async 
   await expect(renamedEvent).not.toContainText('⚠');
 });
 
+test('a failed check after a folder rename reports the failure on the new path', async ({ page }) => {
+  const newName = 'A_2018-05-01_Korrigiert';
+  const newPath = `${clubPath}/${newName}`;
+  const updatedTree = structuredClone(tree);
+  const event = updatedTree[0].children![0].children![0].children![0];
+  Object.assign(event, { name: newName, path: newPath });
+  let renamed = false;
+
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { authenticated: true } });
+    if (url.pathname === '/api/archive/tree') {
+      if (url.searchParams.get('includeContent') === 'false') {
+        return route.fulfill({ json: structure(renamed ? updatedTree : tree) });
+      }
+      return renamed ? route.fulfill({ status: 500 }) : route.fulfill({ json: clubEvents });
+    }
+    if (url.pathname === '/api/events/rename-folder') {
+      renamed = true;
+      return route.fulfill({ json: { path: newPath } });
+    }
+    return route.abort();
+  });
+
+  await page.goto('/');
+  await page.getByText('Digitalfoto', { exact: true }).click();
+  await page.getByText('2018', { exact: true }).click();
+  await page.getByText('A-Albverein', { exact: true }).click();
+  await expect(page.getByText('⚠ 3 Inhalt', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Ordner umbenennen: A_2018-05-01_Probleme' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Ordner umbenennen' });
+  await dialog.getByLabel('Neuer Ordnername').fill(newName);
+  await dialog.getByRole('button', { name: 'Umbenennen', exact: true }).click();
+  const renamedEvent = page.getByRole('tree').getByText(newName, { exact: true }).locator('..');
+  await expect(renamedEvent).toContainText('? Nicht geprüft');
+  await expect(renamedEvent).not.toContainText('Prüfung ausstehend');
+});
+
 test('enabling the filter while a rename deletion preview is in flight cancels confirmation', async ({ page }) => {
   const renameRequests: unknown[] = [];
   let releasePreview: (() => void) | null = null;
