@@ -36,6 +36,8 @@ jobs:
   frontend:
     name: Frontend (lint + type-check + build)
     runs-on: ubuntu-latest
+    env:
+      VITE_APP_VERSION: 0.1.999-pre
     defaults:
       run:
         working-directory: src/frontend
@@ -69,11 +71,23 @@ jobs:
     name: Docker (build + smoke test)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TEST_APP_VERSION: 0.1.999-pre
     steps:
       - uses: actions/checkout@v7
 
+      - name: Test release version selection
+        run: python3 -m unittest discover -s tools -p 'test_prerelease_versions.py'
+
       - name: Build image
-        run: docker build --tag ligarchivar:pr .
+        run: docker build --build-arg "APP_VERSION=$TEST_APP_VERSION" --tag ligarchivar:pr .
+
+      - name: Check image and browser bundle versions
+        run: |
+          version=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' ligarchivar:pr)
+          test "$version" = "$TEST_APP_VERSION"
+          docker run --rm --entrypoint sh ligarchivar:pr -ec \
+            'grep -Fq -- "$1" /app/wwwroot/assets/*.js' sh "$TEST_APP_VERSION"
 
       - name: Check container startup and audit persistence
         run: sh tools/docker-smoke-test.sh ligarchivar:pr

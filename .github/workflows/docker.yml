@@ -2,8 +2,6 @@ name: Docker Build & Push
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
 
@@ -34,9 +32,8 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
-            # tag with 'latest' on every push to main
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
             # tag with the version tag (e.g. v1.2.3) on tag pushes
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -51,5 +48,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

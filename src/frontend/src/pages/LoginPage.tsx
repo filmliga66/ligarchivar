@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { appVersion } from '../appVersion';
 import { login, UnauthorizedError } from '../api/archiveApi';
 import type { LoginRequestDto } from '../types/archive';
 import styles from './LoginPage.module.css';
@@ -36,6 +37,7 @@ export function LoginPage() {
     <div className={styles.container}>
       <div className={styles.card}>
         <h1 className={styles.title}>LigArchivar</h1>
+        <p className={styles.version}>Version {appVersion}</p>
         <form onSubmit={handleSubmit} className={styles.form}>
           <div className={styles.field}>
             <label htmlFor="username" className={styles.label}>

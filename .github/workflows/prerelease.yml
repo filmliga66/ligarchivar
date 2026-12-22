@@ -1,0 +1,179 @@
+name: Publish Prereleases
+
+on:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# Each run reconciles missing versions. Serialize publication and latest promotion across runs.
+concurrency:
+  group: publish-prereleases
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    name: Find missing prereleases
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      pending: ${{ steps.versions.outputs.pending }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare release tags with main history
+        id: versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pending=$(
+            gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+              --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name' |
+              python3 tools/prerelease-versions.py pending
+          )
+          echo "pending=$pending" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish ${{ matrix.version }}
+    needs: discover
+    if: needs.discover.outputs.pending != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.pending) }}
+    env:
+      VERSION: ${{ matrix.version }}
+      COMMIT: ${{ matrix.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+
+      - name: Check release tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          remote_tag=$(git ls-remote --tags --sort=refname origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [[ -n "$remote_tag" ]]; then
+            tag_commit=$(awk 'END { print $1 }' <<< "$remote_tag")
+            if [[ "$tag_commit" != "$COMMIT" ]]; then
+              echo "::error::Existing tag $tag points to $tag_commit, expected $COMMIT."
+              exit 1
+            fi
+          fi
+
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name')
+          if grep -Fxq "$tag" <<< "$published"; then
+            echo "already-published=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        if: steps.release.outputs.already-published != 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Docker Buildx
+        if: steps.release.outputs.already-published != 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push the versioned image
+        if: steps.release.outputs.already-published != 'true'
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.release.outputs.image }}:${{ matrix.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ matrix.commit }}
+          build-args: APP_VERSION=${{ matrix.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Publish GitHub prerelease
+        if: steps.release.outputs.already-published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.release.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            printf 'Docker image [`%s:%s`](%s/%s/pkgs/container/ligarchivar)\n\n' \
+              "$IMAGE" "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY"
+            printf '```sh\ndocker pull %s@%s\n```\n' "$IMAGE" "$DIGEST"
+          } | gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" --title "LigArchivar $VERSION" --prerelease --latest=false --notes-file -
+
+  latest:
+    name: Update the Docker latest tag
+    needs: [discover, publish]
+    if: ${{ !cancelled() && needs.discover.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the newest published build
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(
+            gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+              --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name' |
+              python3 tools/prerelease-versions.py latest
+          )
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        if: steps.version.outputs.value != ''
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Promote the versioned image by digest
+        if: steps.version.outputs.value != ''
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$VERSION")
+          current=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:latest" 2>/dev/null || true)
+          if [[ "$current" != "$digest" ]]; then
+            docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image@$digest"
+          fi
